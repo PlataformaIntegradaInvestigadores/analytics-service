@@ -10,6 +10,7 @@ from app.data.documents import read_database
 from app.data.layers import LayerStore
 from app.domain.common import AnalyticsError, fingerprint
 from app.domain.forecast_evidence import forecast_comparison
+from app.domain.topic_evidence import topic_comparison
 
 router = APIRouter(
     tags=["Research study"], dependencies=[Depends(analytics_read_access)]
@@ -39,6 +40,22 @@ def clean_study(result):
     result["preparation"].pop("source_year_counts", None)
     for topic in result["topics"]:
         topic.pop("representative_article_ids", None)
+    rationale = result["protocol"].get("rationale", "")
+    historical = (
+        "El texto completo de PDF y las pruebas humanas del plan siguen pendientes."
+    )
+    if historical in rationale:
+        result["protocol"]["rationale"] = (
+            rationale.replace(
+                historical, "El análisis textual utiliza títulos y resúmenes."
+            )
+            .replace(
+                "prueba reservada 2019–2021", "diagnóstico retrospectivo 2019–2021"
+            )
+            .replace(
+                "prueba reservada 2019-2021", "diagnóstico retrospectivo 2019-2021"
+            )
+        )
     if "limitations" in result:
         result["limitations"] = [
             (
@@ -71,6 +88,11 @@ def study(request: Request, release_id: str | None = None):
                 "layer_study_mismatch", "Parquet series differ from fitted study"
             )
         data["series"] = series
+        if "gold_topic_comparison" in release["tables"]:
+            data["topic_comparison"] = topic_comparison(
+                archive.read_table(release, "gold_topic_comparison"),
+                data["topic_model_id"],
+            )
         data["storage_lineage"] = {
             "release_id": release["release_id"],
             "storage_scope": release["storage_scope"],
