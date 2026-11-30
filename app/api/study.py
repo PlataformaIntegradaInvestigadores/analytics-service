@@ -83,9 +83,11 @@ def study(request: Request, release_id: str | None = None):
         for row in archive.read_table(release, "gold_annual_series"):
             topic = row.pop("topic_id")
             series.setdefault(topic, []).append(row)
+        for points in series.values():
+            points.sort(key=lambda point: point["year"])
         if series != data["series"]:
             raise AnalyticsError(
-                "layer_study_mismatch", "Parquet series differ from fitted study"
+                "layer_study_mismatch", "Published series differ from fitted study"
             )
         data["series"] = series
         if "gold_topic_comparison" in release["tables"]:

@@ -256,3 +256,27 @@ def test_detect_source_change_and_rollback(delivery, tmp_path, monkeypatch):
         ingest(delivery, target)
     assert error.value.code == "corpus_source_changed"
     assert not target.exists() and not list(tmp_path.glob(".research-*"))
+
+
+def test_delta_intake_before_and_after_analysis(delivery, tmp_path):
+    from app.data.layers import LayerStore
+    from app.layer import stage_corpus
+
+    lake = tmp_path / "lake"
+    first = stage_corpus(delivery, lake, "local test authorization")
+    again = stage_corpus(delivery, lake, "local test authorization")
+    assert first == again and first["source_articles"] == 3
+    assert not (lake / "catalog.sqlite").exists()
+    with (delivery / "authors.csv").open("a", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerow(["010", "Test", "Only", "Test Only", "T"])
+    with pytest.raises(AnalyticsError, match="Head changed"):
+        stage_corpus(delivery, lake, "local test authorization")
+    second = stage_corpus(
+        delivery, lake, "local test authorization", first["release_id"]
+    )
+    assert first["dataset"] != second["dataset"]
+    store = LayerStore(lake / "intake")
+    assert len(store.history()) == 2
+    assert store.release(first["release_id"])["tables"]["bronze_authors"]["rows"] == 1
+    assert store.release()["tables"]["bronze_authors"]["rows"] == 2
+    assert not (lake / "catalog.sqlite").exists()

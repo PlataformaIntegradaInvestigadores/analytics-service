@@ -1,8 +1,4 @@
-"""Local immutable Parquet/blob objects and atomic multi-table releases.
-
-Extends the existing local Parquet/catalog approach, without claiming a
-distributed Lakehouse, Delta/Iceberg compatibility or institutional deployment.
-"""
+"""Private immutable artifacts and atomic releases over Parquet or Delta tables."""
 
 import json
 import os
@@ -24,7 +20,10 @@ def _identifier(value):
 
 
 class LayerStore:
-    def __init__(self, root, *, create=False):
+    def __init__(self, root, *, create=False, table_format="parquet"):
+        if table_format not in ("parquet", "delta"):
+            raise ValueError("Unknown table storage format")
+        self.table_format = table_format
         self.root = Path(root).resolve()
         self.catalog = self.root / "catalog.sqlite"
         if create:
@@ -54,14 +53,14 @@ class LayerStore:
             os.replace(temporary, destination)
         return digest
 
-    def _table(self, specification):
+    def _table(self, name, specification, previous):
         import pyarrow as pa
         import pyarrow.parquet as pq
 
         schema = specification["schema"]
-        descriptor, name = tempfile.mkstemp(dir=self.root, suffix=".parquet.tmp")
+        descriptor, filename = tempfile.mkstemp(dir=self.root, suffix=".parquet.tmp")
         os.close(descriptor)
-        temporary = Path(name)
+        temporary = Path(filename)
         rows = 0
         try:
             with pq.ParquetWriter(temporary, schema, compression="snappy") as writer:
@@ -71,14 +70,21 @@ class LayerStore:
                     table = pa.Table.from_pylist(batch, schema=schema)
                     writer.write_table(table)
                     rows += len(batch)
-            digest = self._install(temporary, ".parquet")
-            return {
+            spec = {
                 "layer": specification["layer"],
                 "rows": rows,
                 "schema": {f.name: str(f.type) for f in schema},
-                "object_sha256": digest,
+                "object_sha256": sha256_file(temporary),
                 "extension": ".parquet",
             }
+            if self.table_format == "delta":
+                from app.data.delta_layers import publish_snapshot
+
+                return publish_snapshot(
+                    self.root / "tables" / name, temporary, spec, previous
+                )
+            self._install(temporary, ".parquet")
+            return spec
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -106,7 +112,14 @@ class LayerStore:
             temporary.unlink(missing_ok=True)
 
     def publish(
-        self, tables, blobs, lineage, *, expected_parent=None, source_hashes=None
+        self,
+        tables,
+        blobs,
+        lineage,
+        *,
+        expected_parent=None,
+        source_hashes=None,
+        reuse_intake=False,
     ):
         if expected_parent is not None:
             _identifier(expected_parent)
@@ -121,33 +134,67 @@ class LayerStore:
             raise AnalyticsError(
                 "invalid_release", "Nonoverlapping named tables required"
             )
-        content = {
-            "format": "centinela-local-layers-v1",
-            "parent": expected_parent,
-            "lineage": lineage,
-            "tables": {
-                name: self._table(spec) for name, spec in sorted(tables.items())
-            },
-            "blobs": {
-                name: self._blob(spec["path"], spec["layer"])
-                for name, spec in sorted(blobs.items())
-            },
-            "storage_scope": (
-                "local filesystem Parquet and transactional SQLite catalog"
-            ),
-            "distributed_lakehouse_verified": False,
-        }
-        identifier = fingerprint(content)
-        if source_hashes and any(
-            sha256_file(Path(p)) != digest for p, digest in source_hashes.items()
-        ):
-            raise AnalyticsError(
-                "layer_source_changed", "Inputs changed before publication"
-            )
-        with closing(sqlite3.connect(self.catalog)) as db, db:
+        with closing(sqlite3.connect(self.catalog, timeout=120)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             head = db.execute("SELECT id FROM head").fetchone()
             current = head[0] if head else None
+            prior = self.release(current) if current else None
+            if current != expected_parent and (
+                prior is None or prior["parent"] != expected_parent
+            ):
+                raise AnalyticsError(
+                    "concurrent_release", "Head changed; reload before publish"
+                )
+            if reuse_intake and prior and prior["lineage"] == lineage:
+                if not source_hashes or any(
+                    sha256_file(Path(p)) != digest
+                    for p, digest in source_hashes.items()
+                ):
+                    raise AnalyticsError(
+                        "layer_source_changed",
+                        "Input no longer matches the accepted delivery",
+                    )
+                self.verify(current)
+                return prior
+            content = {
+                "format": "centinela-local-layers-v1",
+                "parent": expected_parent,
+                "lineage": lineage,
+                "tables": {
+                    name: self._table(
+                        name, spec, prior["tables"].get(name) if prior else None
+                    )
+                    for name, spec in sorted(tables.items())
+                },
+                "blobs": {
+                    name: self._blob(spec["path"], spec["layer"])
+                    for name, spec in sorted(blobs.items())
+                },
+                "storage_scope": (
+                    "local filesystem Parquet and transactional SQLite catalog"
+                ),
+                "distributed_lakehouse_verified": False,
+            }
+            if source_hashes and any(
+                sha256_file(Path(p)) != digest for p, digest in source_hashes.items()
+            ):
+                raise AnalyticsError(
+                    "layer_source_changed", "Inputs changed before publication"
+                )
+            if self.table_format == "delta":
+                content.update(
+                    format="centinela-delta-layers-v1",
+                    storage_scope=(
+                        "local Delta Lake tables and transactional "
+                        "SQLite release catalog"
+                    ),
+                )
+                if (
+                    prior
+                    and fingerprint({**content, "parent": prior["parent"]}) == current
+                ):
+                    return prior
+            identifier = fingerprint(content)
             if current == identifier:
                 return self.release(identifier)
             if current != expected_parent:
@@ -215,10 +262,18 @@ class LayerStore:
             raise AnalyticsError("map_model_missing", "Frozen study model is missing")
         return json.loads(row[0])
 
-    def read_table(self, release, name):
+    def arrow_table(self, release, name):
         import pyarrow.parquet as pq
 
-        return pq.read_table(self.object_path(release, name, table=True)).to_pylist()
+        spec = release["tables"].get(name)
+        if spec and spec["extension"] == ".delta":
+            from app.data.delta_layers import read_snapshot
+
+            return read_snapshot(self.root / "tables" / name, spec)
+        return pq.read_table(self.object_path(release, name, table=True))
+
+    def read_table(self, release, name):
+        return self.arrow_table(release, name).to_pylist()
 
     def verify(self, identifier=None):
         import pyarrow.parquet as pq
@@ -226,6 +281,9 @@ class LayerStore:
         release = self.release(identifier)
         for name, spec in {**release["tables"], **release["blobs"]}.items():
             _identifier(spec["object_sha256"])
+            if name in release["tables"] and spec["extension"] == ".delta":
+                self.arrow_table(release, name)
+                continue
             if spec["extension"] not in (".parquet", ".blob"):
                 raise AnalyticsError("layer_integrity", "Unexpected object extension")
             path = self.root / "objects" / (spec["object_sha256"] + spec["extension"])
