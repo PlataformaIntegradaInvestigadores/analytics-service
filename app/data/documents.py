@@ -166,6 +166,50 @@ def descriptor_page(path, limit=20, offset=0):
     }
 
 
+def filter_options(path, kind, query, limit):
+    """Return bounded, exact filter values from the configured snapshot."""
+    term = normalized(query)
+    if len(term) < 2:
+        return []
+    with read_database(path) as db:
+        if kind == "descriptor":
+            rows = db.execute(
+                "SELECT DISTINCT canonical, canonical FROM descriptor_links "
+                "WHERE instr(canonical, ?) > 0 ORDER BY canonical LIMIT ?",
+                (term, limit),
+            )
+        elif db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_authors'"
+        ).fetchone():
+
+            def display_name(first, last, alternate, identifier):
+                parts = [
+                    p.strip()
+                    for p in (first, last)
+                    if p and p.strip().lower() not in {"", "nan", "none"}
+                ]
+                return " ".join(parts) or alternate or identifier
+
+            db.create_function("display_name", 4, display_name, deterministic=True)
+            db.create_function("fold", 1, normalized, deterministic=True)
+            rows = db.execute(
+                "WITH names AS (SELECT identifier AS id, "
+                "display_name(first_name,last_name,auth_name,identifier) AS label, auth_name "
+                "FROM raw_authors) SELECT id,label FROM names WHERE "
+                "(instr(fold(label),?)>0 OR instr(id,?)>0 OR instr(fold(COALESCE(auth_name,'')),?)>0) "
+                "AND EXISTS (SELECT 1 FROM raw_articles_authors v JOIN raw_articles a ON a.identifier=v.article_id WHERE v.author_id=id) "
+                "ORDER BY label,id LIMIT ?",
+                (term, term, term, limit),
+            )
+        else:
+            rows = db.execute(
+                "SELECT DISTINCT author_id,author_id FROM author_links "
+                "WHERE instr(author_id,?)>0 ORDER BY author_id LIMIT ?",
+                (term, limit),
+            )
+        return [{"value": value, "label": label} for value, label in rows]
+
+
 def summary(path):
     with read_database(path) as connection:
         report = manifest(connection)

@@ -280,3 +280,34 @@ def test_delta_intake_before_and_after_analysis(delivery, tmp_path):
     assert store.release(first["release_id"])["tables"]["bronze_authors"]["rows"] == 1
     assert store.release()["tables"]["bronze_authors"]["rows"] == 2
     assert not (lake / "catalog.sqlite").exists()
+
+
+def test_filter_catalog_links_display_values_to_exact_article_query(delivery, tmp_path):
+    target = tmp_path / "research.sqlite"
+    ingest(delivery, target)
+    client = TestClient(create_app(Settings(corpus_database=target)))
+    for kind, query, value, label in [
+        ("author", "B A", "007", "A B"),
+        ("descriptor", "min", "text mining", "text mining"),
+    ]:
+        response = client.get(
+            "/api/v1/corpus/filter-options", params={"kind": kind, "q": query}
+        )
+        assert response.status_code == 200
+        assert response.json() == [{"value": value, "label": label}]
+        assert (
+            client.get("/api/v1/corpus/articles", params={kind: value}).json()["total"]
+            == 1
+        )
+    assert (
+        client.get(
+            "/api/v1/corpus/filter-options", params={"kind": "author", "q": "%_"}
+        ).json()
+        == []
+    )
+    assert (
+        client.get(
+            "/api/v1/corpus/filter-options", params={"kind": "author", "q": "A"}
+        ).status_code
+        == 422
+    )

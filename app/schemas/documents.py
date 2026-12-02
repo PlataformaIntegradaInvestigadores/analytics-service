@@ -72,6 +72,8 @@ class DateQuality(Contract):
 
 
 class CorpusQuality(Contract):
+    preview_enabled: bool | None = None
+    save_enabled: bool | None = None
     quality_id: str
     quality_version: str
     source_version: str

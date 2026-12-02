@@ -46,10 +46,23 @@ def topic_documents(
     )
     page = selected[offset : offset + limit]
     wanted = {d["article_id"] for d in page}
-    titles = {}
-    for row in archive.read_table(release, "silver_articles"):
-        if row["article_id"] in wanted:
-            titles[row["article_id"]] = json.loads(row["document"])["title"]
+    # Apply the small page of IDs in Arrow before materializing text in Python.
+    # The version, schema and integrity checks remain in LayerStore.arrow_table.
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    articles = archive.arrow_table(release, "silver_articles").select(
+        ["article_id", "document"]
+    )
+    subset = articles.filter(
+        pc.is_in(
+            articles["article_id"], value_set=pa.array(sorted(wanted), type=pa.string())
+        )
+    )
+    titles = {
+        row["article_id"]: json.loads(row["document"])["title"]
+        for row in subset.to_pylist()
+    }
     return {
         "release_id": release["release_id"],
         "model_id": result["model_id"],

@@ -1,5 +1,7 @@
 """Server-configured local corpus access; protected by the existing local guard."""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.api.access import analytics_read_access
@@ -98,14 +100,30 @@ def descriptors(
     return documents.descriptor_page(path, limit, offset)
 
 
+@router.get("/corpus/filter-options")
+def filter_options(
+    kind: Literal["author", "descriptor"],
+    q: str = Query(min_length=2, max_length=120),
+    limit: int = Query(8, ge=1, le=20),
+    path=corpus_dependency,
+) -> list[dict[str, str]]:
+    return documents.filter_options(path, kind, q, limit)
+
+
 @router.get("/corpus/summary", response_model=dict)
 def summary(path=corpus_dependency):
     return documents.summary(path)
 
 
 @router.get("/corpus/quality", response_model=CorpusQuality)
-def corpus_quality(path=corpus_dependency):
-    return quality.quality_report(path)
+def corpus_quality(request: Request, path=corpus_dependency):
+    settings = request.app.state.settings
+    local = settings.environment == "local"
+    return {
+        **quality.quality_report(path),
+        "preview_enabled": local,
+        "save_enabled": local and settings.workset_directory is not None,
+    }
 
 
 @router.post(
