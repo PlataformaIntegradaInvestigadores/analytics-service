@@ -194,10 +194,13 @@ def filter_options(path, kind, query, limit):
             db.create_function("fold", 1, normalized, deterministic=True)
             rows = db.execute(
                 "WITH names AS (SELECT identifier AS id, "
-                "display_name(first_name,last_name,auth_name,identifier) AS label, auth_name "
-                "FROM raw_authors) SELECT id,label FROM names WHERE "
-                "(instr(fold(label),?)>0 OR instr(id,?)>0 OR instr(fold(COALESCE(auth_name,'')),?)>0) "
-                "AND EXISTS (SELECT 1 FROM raw_articles_authors v JOIN raw_articles a ON a.identifier=v.article_id WHERE v.author_id=id) "
+                "display_name(first_name,last_name,auth_name,identifier) AS label, "
+                "auth_name FROM raw_authors) SELECT id,label FROM names WHERE "
+                "(instr(fold(label),?)>0 OR instr(id,?)>0 "
+                "OR instr(fold(COALESCE(auth_name,'')),?)>0) "
+                "AND EXISTS (SELECT 1 FROM raw_articles_authors v "
+                "JOIN raw_articles a ON a.identifier=v.article_id "
+                "WHERE v.author_id=id) "
                 "ORDER BY label,id LIMIT ?",
                 (term, term, term, limit),
             )
