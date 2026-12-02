@@ -1,3 +1,4 @@
 -c constraints.txt
-# Parquet layer reads/writes; no models or remote storage credentials.
+# Private Delta tables and historical Parquet readers.
 pyarrow==26.0.0
+deltalake==1.7.0

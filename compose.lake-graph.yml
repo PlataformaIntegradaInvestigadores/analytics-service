@@ -1,0 +1,39 @@
+name: centinela-lake-local
+services:
+  graph:
+    image: neo4j:5.26-community@sha256:c5fd91e41d44858ea678813fd53f8e60602e771a7656c502385247ffbcb0aec0
+    hostname: lake-graph
+    extra_hosts:
+      - "lake-graph=127.0.0.1"
+    network_mode: none
+    environment:
+      NEO4J_AUTH: none
+      NEO4J_server_memory_heap_max__size: 512M
+      NEO4J_server_memory_pagecache_size: 192M
+    volumes:
+      - graph-data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7687"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+  worker:
+    build:
+      context: .
+      target: graph-worker
+    network_mode: service:graph
+    depends_on:
+      graph:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - type: bind
+        source: ${LAKE_LOCAL_DIRECTORY:?Set the absolute path to your private lake}
+        target: /lake
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  graph-data:

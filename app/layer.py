@@ -5,12 +5,13 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from app.core.json_io import read_json_file
 from app.core.provenance import sha256_file, source_files
 from app.data.documents import read_database
 from app.data.layers import LayerStore
-from app.data.research_corpus import SCHEMAS
+from app.data.research_corpus import SCHEMAS, ingest_research
 from app.domain.common import AnalyticsError, canonical_json, fingerprint
 
 
@@ -63,6 +64,80 @@ def _verified_report(path):
     return report
 
 
+def corpus_objects(source_directory, corpus):
+    tables = {
+        "bronze_"
+        + name: _sql_table(
+            corpus, "raw_" + name, layer="bronze", integers=("_input_row",)
+        )
+        for name in SCHEMAS
+    }
+    tables["silver_articles"] = _sql_table(
+        corpus, "articles", layer="silver", integers=("year",)
+    )
+    for name in (
+        "articles_authors",
+        "articles_affiliations",
+        "articles_author_keywords",
+        "authors_affiliations",
+    ):
+        tables["silver_" + name] = _sql_table(corpus, "valid_" + name, layer="silver")
+    blobs = {
+        "bronze_"
+        + name
+        + "_csv": {"layer": "bronze", "path": source_directory / (name + ".csv")}
+        for name in SCHEMAS
+    }
+    return tables, blobs
+
+
+def stage_corpus(source_directory, store, approval_reference, expected_parent=None):
+    """Accept an authorized delivery without switching the analytical release."""
+    source_directory, store = Path(source_directory).resolve(), Path(store).resolve()
+    if (
+        store.is_relative_to(Path(__file__).resolve().parents[1])
+        or source_directory.is_relative_to(store)
+        or store.is_relative_to(source_directory)
+    ):
+        raise AnalyticsError(
+            "unsafe_layer_output", "Use a separate private lake directory"
+        )
+    with TemporaryDirectory(prefix="centinela-intake-") as tmp:
+        database = Path(tmp) / "research.sqlite"
+        ingest_research(
+            source_directory, database, approval_reference=approval_reference
+        )
+        with read_database(database) as db:
+            manifest = json.loads(
+                db.execute("SELECT payload FROM manifest").fetchone()[0]
+            )
+        tables, blobs = corpus_objects(source_directory, database)
+        lineage = {
+            "dataset": manifest["source_version"],
+            "source_sha256": manifest["source_sha256"],
+            "purpose": "validated intake before modeling",
+            "use_scope": manifest["use_scope"],
+            "authorization_reference_sha256": fingerprint(approval_reference),
+            "software_sha256": fingerprint(source_files()),
+        }
+        archive = LayerStore(store / "intake", create=True, table_format="delta")
+        release = archive.publish(
+            tables,
+            blobs,
+            lineage,
+            expected_parent=expected_parent,
+            reuse_intake=True,
+            source_hashes={
+                source_directory / k: v for k, v in manifest["source_sha256"].items()
+            },
+        )
+        return {
+            **archive.verify(release["release_id"]),
+            "dataset": lineage["dataset"],
+            "source_articles": release["tables"]["silver_articles"]["rows"],
+        }
+
+
 def materialize(
     source_directory,
     corpus,
@@ -71,6 +146,7 @@ def materialize(
     plan,
     store,
     expected_parent=None,
+    table_format="delta",
 ):
     import pyarrow as pa
 
@@ -117,23 +193,11 @@ def materialize(
     source_hashes.update(
         {str(corpus): sha256_file(corpus), str(plan): sha256_file(plan)}
     )
-    tables = {
-        "bronze_"
-        + name: _sql_table(
-            corpus, "raw_" + name, layer="bronze", integers=("_input_row",)
-        )
-        for name in SCHEMAS
+    tables, blobs = corpus_objects(source_directory, corpus)
+    inventories = {
+        study_directory: read_json_file(study_directory / "run-manifest.json"),
+        review_directory: read_json_file(review_directory / "manifest.json"),
     }
-    tables["silver_articles"] = _sql_table(
-        corpus, "articles", layer="silver", integers=("year",)
-    )
-    for name in (
-        "articles_authors",
-        "articles_affiliations",
-        "articles_author_keywords",
-        "authors_affiliations",
-    ):
-        tables["silver_" + name] = _sql_table(corpus, "valid_" + name, layer="silver")
     prepared = study_directory / "prepared.sqlite"
     source_hashes[str(prepared)] = sha256_file(prepared)
     tables["silver_prepared_documents"] = _sql_table(
@@ -213,12 +277,6 @@ def materialize(
             ("validation_json", pa.string()),
         ],
     )
-    blobs = {
-        "bronze_"
-        + name
-        + "_csv": {"layer": "bronze", "path": source_directory / (name + ".csv")}
-        for name in SCHEMAS
-    }
     for name, layer, path in (
         ("study_topic_models", "models", study_directory / "models.sqlite"),
         ("study_results", "gold", study_directory / "report.json"),
@@ -233,6 +291,15 @@ def materialize(
     ):
         blobs[name] = {"layer": layer, "path": path}
         source_hashes[str(path)] = sha256_file(path)
+    for filename, digest in source_hashes.items():
+        file = Path(filename)
+        if (
+            file.parent in inventories
+            and inventories[file.parent].get(file.name) != digest
+        ):
+            raise AnalyticsError(
+                "layer_lineage_mismatch", "Study artifact differs from inventory"
+            )
     lineage = {
         "dataset": manifest["source_version"],
         "source_sha256": manifest["source_sha256"],
@@ -247,7 +314,7 @@ def materialize(
         "date_semantics": "publication year retrospective; first indexed date unknown",
         "neo4j_mongodb": "existing operational stores not replaced or mutated",
     }
-    archive = LayerStore(store, create=True)
+    archive = LayerStore(store, create=True, table_format=table_format)
     result = archive.publish(
         tables,
         blobs,
@@ -278,6 +345,14 @@ def main(argv=None):
     ):
         publish.add_argument("--" + name, type=Path, required=True)
     publish.add_argument("--expected-parent")
+    publish.add_argument(
+        "--table-format", choices=("delta", "parquet"), default="delta"
+    )
+    intake = commands.add_parser("stage-corpus")
+    intake.add_argument("--source-directory", type=Path, required=True)
+    intake.add_argument("--store", type=Path, required=True)
+    intake.add_argument("--approval-reference", required=True)
+    intake.add_argument("--expected-parent")
     verify = commands.add_parser("verify")
     verify.add_argument("--store", type=Path, required=True)
     verify.add_argument("--release")
@@ -285,6 +360,13 @@ def main(argv=None):
     try:
         if args.command == "verify":
             result = LayerStore(args.store).verify(args.release)
+        elif args.command == "stage-corpus":
+            result = stage_corpus(
+                args.source_directory,
+                args.store,
+                args.approval_reference,
+                args.expected_parent,
+            )
         else:
             result = materialize(
                 args.source_directory,
@@ -294,6 +376,7 @@ def main(argv=None):
                 args.plan,
                 args.store,
                 args.expected_parent,
+                args.table_format,
             )
         print(canonical_json(result))
         return 0

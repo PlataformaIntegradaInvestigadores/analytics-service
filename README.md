@@ -167,3 +167,116 @@ Coverage (line + branch) must stay at or above 90 %. CI also validates
 `feature/*` and `chore/*` -> `develop` -> `main`, via PR with 2 approvals and
 code-owner review. Merging to `develop` deploys to staging; production
 deploys on push to `main`.
+
+
+## Lakehouse local de investigaciÃ³n
+
+El escritor de `app.layer` publica tablas Delta Lake con delta-rs y PyArrow.
+Bronze conserva los ocho CSV originales como objetos con SHA-256 y sus filas
+en tablas. Silver conserva los artÃ­culos, las relaciones vÃ¡lidas distintas, los
+documentos preparados con tÃ­tulos y resÃºmenes y las asignaciones del estudio.
+Gold conserva series anuales, comparaciones temÃ¡ticas y pronÃ³sticos del estudio
+versionado. Los informes, modelos y protocolos se identifican por hash.
+
+```mermaid
+flowchart LR
+    CSV["Ocho CSV autorizados"] --> B["Bronze · registros y originales"]
+    B --> S["Silver · artículos, preparación y vínculos válidos"]
+    S --> T["Estudio versionado · NMF y pronóstico"]
+    T --> G["Gold · series, comparaciones y XAI"]
+    B --> C["SQLite · publicación atómica"]
+    S --> C
+    G --> C
+    T --> C
+    C --> L["Lectura por release_id"]
+    L --> N["Neo4j privado · tema, artículo y afiliación"]
+    L --> A["Contrato de consulta del servicio analítico"]
+```
+
+La base Parquet anterior permite comparar la totalidad de los datos publicados.
+Delta añade versiones consultables por tabla. SQLite coordina las versiones que
+el lector debe abrir en conjunto y funciona con un único escritor en este equipo.
+La consulta por relaciones en Neo4j se contrasta con Silver y Gold. PostgreSQL
+sería una alternativa para el catálogo si aparecieran varios escritores o
+instancias que requieran un servicio compartido. MongoDB no interviene en estos
+contratos tabulares. La decisión sobre el volumen institucional corresponde a
+la futura integración de todo el componente.
+
+Cada tabla tiene su propio registro Delta. SQLite publica en una transacciÃ³n
+el manifiesto que fija las versiones de todas las tablas y los artefactos del
+estudio. Los lectores abren un `release_id` confirmado y conservan acceso a
+publicaciones Parquet anteriores. Un Ãºnico escritor local usa el bloqueo del
+catÃ¡logo. Un fallo puede dejar una versiÃ³n fÃ­sica sin publicar, que ningÃºn
+lector selecciona por su cuenta. Conservar el catÃ¡logo, `tables/` con todo el
+historial Delta y `objects/` juntos. Las copias de seguridad se toman con el
+escritor detenido o sobre una instantÃ¡nea consistente del volumen. Evitar
+`VACUUM` mientras las versiones puedan estar referenciadas por el catÃ¡logo.
+
+Desde la raÃ­z de este servicio, con Python 3.11 y las dependencias de
+`requirements-dev.txt` (o `requirements.txt` y `requirements-storage.txt` para
+publicar), designar un directorio privado en disco local que persista entre
+ejecuciones. Ejemplo en Git Bash para la estructura de trabajo de TESIS:
+
+```bash
+EV=../evidencias_locales
+LAKE="$EV/lakehouse-local-20261129"
+PLAN=../F_AA_234A_Jairo_Quispe-signed.pdf
+STUDY="$EV/research-study-20261119-v2"
+APPROVAL=$(python -c 'import json,sys;print(json.load(open(sys.argv[1], encoding="utf-8"))["approval_reference"])' "$STUDY/protocol.json")
+
+python -m app.layer stage-corpus --source-directory ../corpus/raw \
+  --store "$LAKE" --approval-reference "$APPROVAL"
+PARENT=()
+if [ -f "$LAKE/catalog.sqlite" ]; then
+  PARENT=(--expected-parent "$(python -c 'from app.data.layers import LayerStore;import sys;print(LayerStore(sys.argv[1]).release()["release_id"])' "$LAKE")")
+fi
+python -m app.layer materialize "${PARENT[@]}" --source-directory ../corpus/raw \
+  --corpus "$EV/corpus-real-20261118/service-corpus.sqlite" \
+  --study-directory "$STUDY" --review-directory "$EV/research-review-20261120" \
+  --plan "$PLAN" --store "$LAKE"
+python -m app.layer verify --store "$LAKE"
+python -m tools.verify_lakehouse --store "$LAKE" \
+  --baseline "$EV/research-layers-20261120" --raw ../corpus/raw --plan "$PLAN"
+```
+
+En un catÃ¡logo con historial, proporcionar `--expected-parent ID_ACTUAL` al
+escritor para una publicaciÃ³n posterior. El catÃ¡logo independiente de entrada
+estÃ¡ en `$LAKE/intake` y tiene su propio identificador padre. Para una entrega
+nueva usar sus ocho archivos y su propia referencia de autorizaciÃ³n. La
+recepciÃ³n valida contratos y relaciones antes de cualquier entrenamiento. La
+publicaciÃ³n analÃ­tica posterior requiere estudio y revisiÃ³n compatibles con
+esa instantÃ¡nea. El indicador histÃ³rico `corpus` no determina elegibilidad.
+Los conteos de Scopus y las relaciones disponibles localmente tienen alcances
+distintos. Las palabras clave de origen se conservan por separado de los temas
+NMF. El aÃ±o de publicaciÃ³n permite el anÃ¡lisis retrospectivo. La cobertura y la
+fecha histÃ³rica de indexaciÃ³n siguen inciertas.
+
+### ProyecciÃ³n Neo4j privada
+
+La proyecciÃ³n reproduce tema NMF â†’ artÃ­culo asignado â†’ afiliaciÃ³n presente en
+el catÃ¡logo local. Identifica modelo, aÃ±o y publicaciÃ³n. Los conteos usan
+artÃ­culos distintos por tema y afiliaciÃ³n; un artÃ­culo con varias afiliaciones
+contribuye a cada una. La similitud coseno, el pronÃ³stico y XAI conservan sus
+cÃ¡lculos en el componente. El proceso comprueba las relaciones y los agregados
+contra Delta antes de habilitar las consultas.
+
+El archivo Compose dedicado crea Ãºnicamente el grafo local y su trabajador.
+Neo4j funciona en un espacio de red aislado, sin puertos publicados ni acceso
+a las bases de la plataforma. El trabajador comparte ese espacio, monta el
+lakehouse en lectura y utiliza un volumen privado de Neo4j. Utilizar el
+`release_id` de la verificaciÃ³n anterior. Desde Git Bash en Windows:
+
+```bash
+export LAKE_LOCAL_DIRECTORY="$(cygpath -am "$LAKE")"
+RELEASE=$(python -c 'from app.data.layers import LayerStore;import sys;print(LayerStore(sys.argv[1]).release()["release_id"])' "$LAKE")
+docker compose -f compose.lake-graph.yml build worker
+docker compose -f compose.lake-graph.yml up -d --wait graph
+docker compose -f compose.lake-graph.yml run --rm worker build --release "$RELEASE"
+docker compose -f compose.lake-graph.yml run --rm worker explore --release "$RELEASE" --topic topic-0 --year 2018 --limit 5
+docker compose -f compose.lake-graph.yml stop graph
+```
+
+En Linux se puede obtener la ruta absoluta con `realpath "$LAKE"`. El servicio
+API funciona independientemente de Neo4j. En esta etapa se verifica el
+almacenamiento en local. La integraciÃ³n institucional del componente y las
+sesiones con participantes se coordinan cuando exista autorizaciÃ³n.
