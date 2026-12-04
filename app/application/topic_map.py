@@ -61,7 +61,16 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         if (start is None or document["year"] >= start) and (
             end is None or document["year"] <= end
         ):
-            selected.append({**document, "topic_id": topic})
+            total_weight = math.fsum(weights)
+            selected.append(
+                {
+                    **document,
+                    "topic_id": topic,
+                    "assignment_share": (
+                        max(weights) / total_weight if total_weight else 0
+                    ),
+                }
+            )
             counts[topic] += 1
     for point in archive.read_table(release, "gold_annual_series"):
         if point["count"] != all_counts[(point["year"], point["topic_id"])]:
