@@ -82,6 +82,7 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         {
             "topic_id": t["topic_id"],
             "terms": t["terms"],
+            **{key: t[key] for key in ("label", "scope") if key in t},
             "count": counts[t["topic_id"]],
             "share": counts[t["topic_id"]] / denominator if denominator else 0,
         }

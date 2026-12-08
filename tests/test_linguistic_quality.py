@@ -19,12 +19,21 @@ def test_markup_is_distinct_from_acronym_and_preserves_formula():
 
 def test_language_and_proper_name_are_preserved_when_uncertain():
     assert normalize_model_text("islands populations forests")[0] == (
-        "islands populations forests"
+        "island populations forests"
     )
     clean, lang = normalize_model_text(
         "The story of the Galápagos Islands and the forest habitats from the mainland"
     )
-    assert lang == "en" and "Galápagos Islands" in clean and "forest habitat" in clean
+    assert lang == "en" and "galapagos_islands" in clean and "forest habitat" in clean
+
+
+def test_protected_phrases_and_cross_language_ambiguity():
+    raw = "Islas Galápagos; Galápagos Islands; Canary Islands; islands; genes; INF; <p>TiO<sub>2</sub></p>"
+    clean, lang = normalize_model_text(raw)
+    assert lang == "unknown"
+    assert clean.count("galapagos_islands") == 2
+    assert "canary_islands; island; genes; INF;" in clean
+    assert "TiO2" in clean and "<p>" not in clean
 
 
 def test_presence_counts_unique_documents_and_separates_weight():

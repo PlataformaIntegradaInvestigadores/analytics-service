@@ -8,6 +8,7 @@ from app.schemas.analytics import Contract
 
 
 class ModelSummary(Contract):
+    release_id: str | None = None
     model_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     workset_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     method: Literal["tfidf-nmf"]
@@ -25,6 +26,7 @@ class ModelSummary(Contract):
 
 
 class ModelPage(Contract):
+    release_id: str | None = None
     status: Literal["ok", "empty"]
     total: int
     limit: int

@@ -13,30 +13,37 @@ from app.domain.text import prepare_text
 
 
 def quality_report(path):
+    with documents.read_database(path) as connection:
+        origin = documents.manifest(connection)
+        rows = connection.execute(
+            "SELECT publication_date,document FROM articles ORDER BY article_id"
+        )
+        return report_from_documents(
+            origin,
+            ((publication, json.loads(encoded)) for publication, encoded in rows),
+        )
+
+
+def report_from_documents(origin, rows):
     lengths = Counter({"0": 0, "1_49": 0, "50_199": 0, "200_plus": 0})
     duplicates, years = Counter(), Counter()
     total = absent = day_one = january_one = unknown_language = 0
-    with documents.read_database(path) as connection:
-        origin = documents.manifest(connection)
-        for publication, encoded in connection.execute(
-            "SELECT publication_date,document FROM articles ORDER BY article_id"
-        ):
-            doc = json.loads(encoded)
-            prepared = prepare_text(doc["title"], doc["abstract"])
-            size = len(prepare_text("", doc["abstract"])["tokens"])
-            bucket = (
-                "0"
-                if size == 0
-                else "1_49" if size < 50 else "50_199" if size < 200 else "200_plus"
-            )
-            lengths[bucket] += 1
-            total += 1
-            absent += not prepared["has_abstract"]
-            unknown_language += not doc.get("language")
-            duplicates[prepared["duplicate_key"]] += 1
-            years[publication[:4]] += 1
-            day_one += publication[8:10] == "01"
-            january_one += publication[5:10] == "01-01"
+    for publication, doc in rows:
+        prepared = prepare_text(doc["title"], doc["abstract"])
+        size = len(prepare_text("", doc["abstract"])["tokens"])
+        bucket = (
+            "0"
+            if size == 0
+            else "1_49" if size < 50 else "50_199" if size < 200 else "200_plus"
+        )
+        lengths[bucket] += 1
+        total += 1
+        absent += not prepared["has_abstract"]
+        unknown_language += not doc.get("language")
+        duplicates[prepared["duplicate_key"]] += 1
+        years[publication[:4]] += 1
+        day_one += publication[8:10] == "01"
+        january_one += publication[5:10] == "01-01"
     content = {
         "quality_version": "aggregate-document-quality-v1",
         "source_version": origin["source_version"],

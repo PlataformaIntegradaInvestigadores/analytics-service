@@ -3,8 +3,9 @@
 import re
 from collections import Counter
 from html import unescape
+from unicodedata import normalize
 
-POLICY = "centinela-lexical-v1"
+POLICY = "centinela-lexical-v2"
 LEMMAS = {
     "en": {
         "islands": "island",
@@ -13,6 +14,18 @@ LEMMAS = {
         "ecosystems": "ecosystem",
         "watersheds": "watershed",
         "habitats": "habitat",
+        "patients": "patient",
+        "trees": "tree",
+        "jets": "jet",
+        "crystals": "crystal",
+        "tortoises": "tortoise",
+        "waters": "water",
+        "lesions": "lesion",
+        "networks": "network",
+        "models": "model",
+        "algorithms": "algorithm",
+        "isolates": "isolate",
+        "genes": "gene",
     },
     "es": {
         "islas": "isla",
@@ -21,6 +34,15 @@ LEMMAS = {
         "ecosistemas": "ecosistema",
         "cuencas": "cuenca",
         "hábitats": "hábitat",
+        "pacientes": "paciente",
+        "árboles": "árbol",
+        "cristales": "cristal",
+        "tortugas": "tortuga",
+        "lesiones": "lesión",
+        "redes": "red",
+        "modelos": "modelo",
+        "algoritmos": "algoritmo",
+        "genes": "gen",
     },
 }
 MARKERS = {
@@ -51,9 +73,33 @@ MARKERS = {
 }
 WORDS = re.compile(r"[^\W\d_]+", re.UNICODE)
 MARKUP = re.compile(r"<\s*/?\s*(inf|sub|sup)\s*>", re.I)
-PROPER = re.compile(
-    r"\b(?:Gal[aá]pagos Islands|Islas Gal[aá]pagos|Canary Islands)\b", re.I
+# These forms are lexical equivalents even in short or mixed-language records.
+# Ambiguous forms such as genes, models and redes remain language-gated.
+SHORT_FORMS = {
+    "islands": "island",
+    "patients": "patient",
+    "trees": "tree",
+    "jets": "jet",
+    "crystals": "crystal",
+    "islas": "isla",
+    "tortoises": "tortoise",
+    "tortugas": "tortuga",
+}
+PHRASES = {
+    r"gal[aá]pagos[\s‐‑–-]+islands?": "galapagos_islands",
+    r"islas?[\s‐‑–-]+gal[aá]pagos": "galapagos_islands",
+    r"canary[\s‐‑–-]+islands?": "canary_islands",
+    r"cross[\s‐‑–-]+sections?": "cross_section",
+    r"neural[\s‐‑–-]+networks?": "neural_network",
+    r"public[\s‐‑–-]+health": "public_health",
+}
+PROPER = re.compile(r"\b(?:" + "|".join(PHRASES) + r")\b", re.I)
+BLOCK_MARKUP = re.compile(
+    r"</?(?:p|div|br|span|li|ul|ol|em|strong|b|i)(?:\s+[^<>]*)?\s*/?>",
+    re.I,
 )
+BOILERPLATE = ("based", "paper", "using", "study", "studies", "results", "new")
+
 AUDIT_WORDS = (
     "island",
     "islands",
@@ -75,9 +121,16 @@ AUDIT_WORDS = (
 )
 
 LEMMA_PATTERNS = {
-    lang: re.compile(r"\b(?:" + "|".join(lemmas) + r")\b", re.I)
-    for lang, lemmas in LEMMAS.items()
+    lang: re.compile(r"\b(?:" + "|".join({**SHORT_FORMS, **lemmas}) + r")\b", re.I)
+    for lang, lemmas in {**LEMMAS, "unknown": {}}.items()
 }
+AUDIT_WORDS = (
+    *AUDIT_WORDS,
+    *sorted(
+        set(SHORT_FORMS)
+        | {word for group in LEMMAS.values() for word in (*group, *group.values())}
+    ),
+)
 AUDIT_PATTERN = re.compile(r"\b(?:" + "|".join(AUDIT_WORDS) + r")\b", re.I)
 
 
@@ -95,20 +148,25 @@ def language_hint(text):
 
 
 def normalize_model_text(text):
-    decoded = unescape(text)
-    clean = MARKUP.sub("", decoded)
+    clean = normalize("NFKC", unescape(text))
+    clean = MARKUP.sub("", clean)
+    clean = BLOCK_MARKUP.sub(" ", clean).replace("\u200b", " ")
     lang = language_hint(clean)
-    if lang == "unknown":
-        return clean, lang
-    lemmas = LEMMAS[lang]
-    names = [m.span() for m in PROPER.finditer(clean)]
+    lemmas = {**SHORT_FORMS, **LEMMAS.get(lang, {})}
+
+    def phrase(match):
+        value = match.group()
+        return next(
+            label
+            for pattern, label in PHRASES.items()
+            if re.fullmatch(pattern, value, re.I)
+        )
 
     def replace(match):
         token = match.group()
-        if token.isupper() or any(a <= match.start() < b for a, b in names):
-            return token
-        return lemmas.get(token.casefold(), token)
+        return token if token.isupper() else lemmas[token.casefold()]
 
+    clean = PROPER.sub(phrase, clean)
     return LEMMA_PATTERNS[lang].sub(replace, clean), lang
 
 

@@ -6,18 +6,24 @@ import sqlite3
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
+from json import loads
 from pathlib import Path
 from unicodedata import combining, normalize
 
 from app.application.modeling import fit_nmf, infer_nmf
 from app.core.provenance import sha256_file, source_files
+from app.data.layers import LayerStore
 from app.data.models import ModelStore
 from app.domain.annual_prediction import annual_rows, explain_prediction, train_ridge
 from app.domain.common import AnalyticsError, canonical_json, fingerprint
 from app.domain.forecast_evidence import forecast_comparison
 from app.domain.forecast_review import compare_annual
 from app.domain.linguistic_quality import (
+    BLOCK_MARKUP,
+    BOILERPLATE,
     LEMMAS,
+    PHRASES,
+    SHORT_FORMS,
     MARKERS,
     MARKUP,
     POLICY,
@@ -30,11 +36,13 @@ from app.schemas.study import StudyProtocol
 from app.topic_review import stability
 
 GRID = [("baseline", 8), ("corrected", 8), ("corrected", 10), ("corrected", 12)]
+CANDIDATE_GRID = [("corrected", k) for k in (8, 10, 12)] + [("focused", 12)]
 SEEDS = (42, 101, 137)
 CANONICAL = {
     word: "".join(c for c in normalize("NFKD", lemma) if not combining(c))
     for values in LEMMAS.values()
     for word, lemma in values.items()
+    if len({group[word] for group in LEMMAS.values() if word in group}) == 1
 }
 
 
@@ -51,6 +59,24 @@ def assess(model, documents, evaluation):
     assignments = infer_nmf(model, documents)
     sizes = Counter(a["topic_id"] for a in assignments)
     assigned = len(documents) - sizes[None]
+    breakdown = defaultdict(Counter)
+    for doc, result in zip(documents, assignments, strict=True):
+        for category in (
+            f"year:{doc['year']}",
+            "language_hint:" + doc.get("language_hint", "unavailable"),
+        ):
+            group = breakdown[category]
+            group["documents"] += 1
+            group["assigned"] += result["topic_id"] is not None
+            weights = sorted(result["weights"], reverse=True)
+            group["low_dominance"] += bool(
+                sum(weights) and weights[0] / sum(weights) < 0.5
+            )
+    overlaps = [
+        len(set(a) & set(b)) / len(set(a) | set(b))
+        for i, a in enumerate(labels)
+        for b in labels[i + 1 :]
+    ]
     return {
         **quality,
         "common_reference_npmi": common_npmi(labels, evaluation),
@@ -58,6 +84,8 @@ def assess(model, documents, evaluation):
         "assigned_documents": assigned,
         "coverage": assigned / len(documents),
         "topic_sizes": [sizes[f"topic-{i}"] for i in range(len(labels))],
+        "max_top_term_jaccard": max(overlaps, default=0),
+        "segments": breakdown,
     }
 
 
@@ -88,7 +116,7 @@ def common_npmi(labels, evaluation_documents):
                 if 0 < p < 1
                 else (0.0 if p == 1 else -1.0)
             )
-    return sum(score) / len(score)
+    return sum(score) / len(score) if score else 0.0
 
 
 def prepare_lexical(documents):
@@ -123,7 +151,7 @@ def prepare_lexical(documents):
                         "language_hint": lang,
                     }
                 )
-        corrected.append({**d, "text": text})
+        corrected.append({**d, "text": text, "language_hint": lang})
     return corrected, {"language_buckets": audit, "private_examples": examples}
 
 
@@ -136,7 +164,8 @@ def choice(candidates, max_npmi_loss=0.035):
     good = [
         c
         for c in candidates[1:]
-        if c["validation"]["coverage"] >= baseline["validation"]["coverage"] - 0.01
+        if c.get("policy") != "published_reference"
+        and c["validation"]["coverage"] >= baseline["validation"]["coverage"] - 0.01
         and c["validation"]["common_reference_npmi"]
         >= baseline["validation"]["common_reference_npmi"] - max_npmi_loss
         and c["validation"]["lexical_redundancy"]
@@ -169,6 +198,12 @@ def _fit_group(
     policy, k = configuration
     train_end, val_end = protocol.topic_fit_end, protocol.validation_end
     name = f"{policy}_k{k}"
+    if policy == "focused":
+        from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+        prior = options.get("stop_words")
+        vocabulary = ENGLISH_STOP_WORDS if prior == "english" else (prior or ())
+        options = {**options, "stop_words": sorted(set(vocabulary) | set(BOILERPLATE))}
     print(canonical_json({"fit": name}), flush=True)
     train = documents_of(documents, protocol.start_year, train_end)
     val = documents_of(documents, train_end + 1, val_end)
@@ -215,7 +250,9 @@ def _fit_group(
     return model, summary
 
 
-def fit_candidates(variants, protocol, base, prepared, origin, software, out, workers):
+def fit_candidates(
+    variants, protocol, base, prepared, origin, software, out, workers, grid
+):
     store = ModelStore(out / "models.sqlite")
     models, candidates = {}, []
     train_end = protocol.topic_fit_end
@@ -232,7 +269,7 @@ def fit_candidates(variants, protocol, base, prepared, origin, software, out, wo
             documents_of(reference, protocol.start_year, train_end),
             documents_of(reference, train_end + 1, protocol.validation_end),
         )
-        for group in GRID
+        for group in grid
     ]
 
     def collect(result):
@@ -251,6 +288,59 @@ def fit_candidates(variants, protocol, base, prepared, origin, software, out, wo
             for future in futures:
                 collect(future.result())
     return models, candidates
+
+
+def published_references(archive, parent_id, expected_model, raw, corrected, protocol):
+    """Score the exact prior models on their own stored text and a common token space."""
+    current = archive.release(parent_id)
+    previous = archive.release(current["parent"])
+    cohort = {(d["document_id"], d["article_id"], d["year"]) for d in raw}
+    hints = {d["document_id"]: d["language_hint"] for d in corrected}
+    references, latest_docs, models = [], [], []
+    for release in (current, previous):
+        rows = archive.read_table(release, "silver_prepared_documents")
+        if {(d["document_id"], d["article_id"], d["year"]) for d in rows} != cohort:
+            raise AnalyticsError(
+                "cohort_changed", "Historical cohorts are not comparable"
+            )
+        for row in rows:
+            row["language_hint"] = hints[row["document_id"]]
+        report = loads(archive.read_blob(release, "study_results"))
+        identifier = report["topic_model_id"]
+        payload = archive.read_topic_model(release, identifier)
+        if fingerprint(payload) != identifier:
+            raise AnalyticsError("model_integrity", "Historical model hash differs")
+        model = {"model_id": identifier, **payload}
+        models.append(model)
+        if release["release_id"] == parent_id:
+            if model["model_id"] != expected_model:
+                raise AnalyticsError(
+                    "baseline_model_mismatch", "Published model differs"
+                )
+            latest_docs = rows
+        first = protocol.start_year
+        fit, val = protocol.topic_fit_end, protocol.validation_end
+        k = len(model["components"])
+        references.append(
+            {
+                "candidate_id": f"published_k{k}",
+                "policy": "published_reference",
+                "historical_release_id": release["release_id"],
+                "k": k,
+                "model_id": model["model_id"],
+                "training": assess(
+                    model,
+                    documents_of(rows, first, fit),
+                    documents_of(corrected, first, fit),
+                ),
+                "validation": assess(
+                    model,
+                    documents_of(rows, fit + 1, val),
+                    documents_of(corrected, fit + 1, val),
+                ),
+            }
+        )
+    return references, latest_docs, models
 
 
 def semantic_review(baseline, candidate, docs, corrected, val_start, val_end):
@@ -372,6 +462,7 @@ def run(
     protocol_path,
     out,
     workers=1,
+    reference_archive=None,
 ):
     out = Path(out).resolve()
     if out.is_relative_to(Path(__file__).resolve().parents[1]):
@@ -385,15 +476,27 @@ def run(
     before = sha256_file(Path(corpus))
     baseline_hash = sha256_file(Path(baseline_sqlite))
     base = ModelStore(baseline_sqlite).load(baseline_model_id)
+    grid = CANDIDATE_GRID if reference_archive else GRID
     protocol_spec = {
         "study": protocol.model_dump(),
-        "grid": GRID,
+        "grid": grid,
         "seeds": SEEDS,
         "policy": POLICY,
         "lemmas": LEMMAS,
         "markers": {k: sorted(v) for k, v in MARKERS.items()},
         "markup": MARKUP.pattern,
-        "protected_names": PROPER.pattern,
+        "protected_names_and_phrases": PROPER.pattern,
+        "phrases": PHRASES,
+        "short_text_rules": SHORT_FORMS,
+        "block_markup": BLOCK_MARKUP.pattern,
+        "focused_stop_words": BOILERPLATE,
+        "references": (
+            "published parent and predecessor"
+            if reference_archive
+            else "refitted raw baseline"
+        ),
+        "segment_definition": "year and heuristic language; dominance below 0.5",
+        "cohort_required_abstract": True,
         "baseline_release": baseline_release,
         "baseline_model_id": baseline_model_id,
         "decision": (
@@ -408,8 +511,20 @@ def run(
     corrected, audit = prepare_lexical(raw)
     save(out / "private-lexical-audit.json", audit)
     software = source_files()
+    references, baseline_docs, frozen_models = (
+        published_references(
+            LayerStore(reference_archive),
+            baseline_release,
+            baseline_model_id,
+            raw,
+            corrected,
+            protocol,
+        )
+        if reference_archive
+        else ([], raw, [])
+    )
     models, candidates = fit_candidates(
-        {"baseline": raw, "corrected": corrected},
+        {"baseline": raw, "corrected": corrected, "focused": corrected},
         protocol,
         base,
         prepared,
@@ -417,7 +532,13 @@ def run(
         software,
         out,
         workers,
+        grid,
     )
+    candidates = references + candidates
+    store = ModelStore(out / "models.sqlite")
+    for frozen in frozen_models:
+        store.save(frozen)
+    save(out / "topic-experiment.json", candidates)
     selected = choice(candidates)
     if selected is None:
         save(
@@ -430,7 +551,12 @@ def run(
         return {"status": "retain_baseline", "candidates": len(candidates)}
     model = models[selected["candidate_id"]]
     comparison = semantic_review(
-        base, model, raw, corrected, protocol.topic_fit_end + 1, protocol.validation_end
+        base,
+        model,
+        baseline_docs,
+        corrected,
+        protocol.topic_fit_end + 1,
+        protocol.validation_end,
     )
     save(out / "private-topic-review.json", comparison)
     assignments = infer_nmf(model, corrected)
@@ -559,6 +685,7 @@ def main():
     ):
         p.add_argument("--" + arg, required=True)
     p.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=1)
+    p.add_argument("--reference-archive", type=Path)
     a = p.parse_args()
     print(
         canonical_json(
@@ -570,6 +697,7 @@ def main():
                 a.protocol,
                 a.output,
                 a.workers,
+                a.reference_archive,
             )
         )
     )

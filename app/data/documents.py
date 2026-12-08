@@ -43,6 +43,28 @@ def pagination(limit, offset):
         )
 
 
+def validate_article_filters(year, has_abstract, author, descriptor):
+    if year is not None and (type(year) is not int or not 1 <= year <= 9999):
+        raise AnalyticsError("invalid_year", "Use a complete year")
+    if has_abstract is not None and type(has_abstract) is not bool:
+        raise AnalyticsError("invalid_filter", "has_abstract must be boolean")
+    for value in (author, descriptor):
+        if value is not None and (
+            not isinstance(value, str) or not value.strip() or len(value) > 256
+        ):
+            raise AnalyticsError("invalid_filter", "Use bounded nonblank filters")
+
+
+def page_response(total, limit, offset, items):
+    return {
+        "status": "ok" if items else "empty",
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": items,
+    }
+
+
 def article_page(
     path,
     *,
@@ -54,15 +76,12 @@ def article_page(
     descriptor=None,
 ):
     pagination(limit, offset)
+    validate_article_filters(year, has_abstract, author, descriptor)
     conditions, parameters = [], []
     if year is not None:
-        if type(year) is not int or not 1 <= year <= 9999:
-            raise AnalyticsError("invalid_year", "Use a complete year")
         conditions.append("a.year=?")
         parameters.append(str(year))
     if has_abstract is not None:
-        if type(has_abstract) is not bool:
-            raise AnalyticsError("invalid_filter", "has_abstract must be boolean")
         conditions.append("(json_extract(a.document,'$.abstract') IS NOT NULL)=?")
         parameters.append(int(has_abstract))
     for value, table, column in (
@@ -70,8 +89,6 @@ def article_page(
         (descriptor, "descriptor_links", "canonical"),
     ):
         if value is not None:
-            if not isinstance(value, str) or not value.strip() or len(value) > 256:
-                raise AnalyticsError("invalid_filter", "Use bounded nonblank filters")
             conditions.append(
                 f"EXISTS (SELECT 1 FROM {table} l WHERE "
                 f"l.article_id=a.article_id AND l.{column}=?)"
@@ -104,13 +121,7 @@ def article_page(
                 "descriptor_count": descriptors,
             }
         )
-    return {
-        "status": "ok" if items else "empty",
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "items": items,
-    }
+    return page_response(total, limit, offset, items)
 
 
 def article_detail(path, identifier):
@@ -157,13 +168,16 @@ def descriptor_page(path, limit=20, offset=0):
                 (limit, offset),
             )
         ]
-    return {
-        "status": "ok" if items else "empty",
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "items": items,
-    }
+    return page_response(total, limit, offset, items)
+
+
+def author_label(first, last, alternate, identifier):
+    parts = [
+        p.strip()
+        for p in (first, last)
+        if p and p.strip().lower() not in {"", "nan", "none"}
+    ]
+    return " ".join(parts) or alternate or identifier
 
 
 def filter_options(path, kind, query, limit):
@@ -182,15 +196,7 @@ def filter_options(path, kind, query, limit):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_authors'"
         ).fetchone():
 
-            def display_name(first, last, alternate, identifier):
-                parts = [
-                    p.strip()
-                    for p in (first, last)
-                    if p and p.strip().lower() not in {"", "nan", "none"}
-                ]
-                return " ".join(parts) or alternate or identifier
-
-            db.create_function("display_name", 4, display_name, deterministic=True)
+            db.create_function("display_name", 4, author_label, deterministic=True)
             db.create_function("fold", 1, normalized, deterministic=True)
             rows = db.execute(
                 "WITH names AS (SELECT identifier AS id, "
@@ -216,6 +222,10 @@ def filter_options(path, kind, query, limit):
 def summary(path):
     with read_database(path) as connection:
         report = manifest(connection)
+    return corpus_summary(report)
+
+
+def corpus_summary(report):
     research = report.get("use_scope") == "research_authorized_as_declared"
     state = "ready_for_research_preparation" if research else "ready_for_development"
     return {

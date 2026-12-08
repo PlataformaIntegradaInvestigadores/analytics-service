@@ -9,8 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.core.provenance import sha256_file
 from app.data import documents, quality, research_corpus
+from app.data.layers import LayerStore
 from app.domain.common import AnalyticsError
+from app.layer import corpus_objects
 from app.main import create_app
 from app.research import main
 
@@ -133,6 +136,174 @@ def test_preserve_source_identity_and_raw_relationships(delivery, tmp_path):
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     assert before == research_corpus._hashes(delivery)
     assert not list(tmp_path.glob(".research-*"))
+
+
+def publish_documents(archive, delivery, snapshot, previous=None):
+    with documents.read_database(snapshot) as db:
+        report = documents.manifest(db)
+    tables, _ = corpus_objects(delivery, snapshot)
+    corpus_tables = {
+        name: tables[name]
+        for name in ("silver_articles", "silver_articles_authors", "bronze_authors")
+    }
+    return archive.publish(
+        corpus_tables,
+        {},
+        {
+            "dataset": report["source_version"],
+            "source_sha256": report["source_sha256"],
+            "source_snapshot_sha256": sha256_file(snapshot),
+        },
+        expected_parent=previous,
+    )["release_id"]
+
+
+def test_delta_documents_match_sqlite_without_configuring_the_legacy_corpus(
+    delivery, tmp_path
+):
+    snapshot = tmp_path / "research.sqlite"
+    ingest(delivery, snapshot)
+    archive = LayerStore(tmp_path / "lake", create=True, table_format="delta")
+    release = publish_documents(archive, delivery, snapshot)
+    before = sha256_file(archive.catalog)
+    cases = [
+        ("articles", {}),
+        (
+            "articles",
+            {
+                "year": 2020,
+                "has_abstract": True,
+                "author": "007",
+                "descriptor": "ＴＥＸＴ   MINING",
+            },
+        ),
+        ("articles", {"has_abstract": False}),
+        ("articles", {"offset": 1, "limit": 1}),
+        ("articles", {"offset": 100}),
+        ("articles", {"descriptor": "nonexistent"}),
+        ("articles/001", {}),
+        ("articles/003", {}),
+        ("descriptors", {}),
+        ("descriptors", {"offset": 123}),
+        ("filter-options", {"kind": "author", "q": " B A "}),
+        ("filter-options", {"kind": "author", "q": "007"}),
+        ("filter-options", {"kind": "descriptor", "q": "ｍｉｎｉｎｇ"}),
+        ("filter-options", {"kind": "descriptor", "q": " x "}),
+    ]
+    with (
+        TestClient(create_app(Settings(lake_directory=archive.root))) as delta,
+        TestClient(create_app(Settings(corpus_database=snapshot))) as legacy,
+    ):
+        for endpoint, params in cases:
+            path = "/api/v1/corpus/" + endpoint
+            actual = delta.get(path, params={**params, "release_id": release})
+            expected = legacy.get(path, params=params)
+            assert actual.status_code == expected.status_code == 200, endpoint
+            assert actual.json() == expected.json(), endpoint
+            assert actual.headers["x-analytics-release"] == release
+            assert actual.headers["x-analytics-corpus-backend"] == "delta"
+        summary = delta.get("/api/v1/corpus/summary").json()
+        legacy_summary = legacy.get("/api/v1/corpus/summary").json()
+        assert summary["release_id"] == release
+        assert all(
+            legacy_summary["diagnostics"][name] == value
+            for name, value in summary["diagnostics"].items()
+        )
+        actual = delta.get("/api/v1/corpus/quality").json()
+        expected = legacy.get("/api/v1/corpus/quality").json()
+        assert actual.pop("preview_enabled") is False
+        assert expected.pop("preview_enabled") is True
+        assert actual == expected
+        for url, status, code in [
+            ("articles/missing", 404, "article_not_found"),
+            ("articles?release_id=invalid", 422, "invalid_release_id"),
+            ("articles?release_id=" + "a" * 64, 404, "release_not_found"),
+            ("articles?descriptor=%20", 422, "invalid_filter"),
+        ]:
+            result = delta.get("/api/v1/corpus/" + url)
+            assert (
+                result.status_code == status and result.json()["detail"]["code"] == code
+            )
+    assert sha256_file(archive.catalog) == before
+
+
+def test_delta_documents_remain_pinned_when_a_new_publication_is_committed(
+    delivery, tmp_path
+):
+    snapshot = tmp_path / "first.sqlite"
+    ingest(delivery, snapshot)
+    archive = LayerStore(tmp_path / "lake", create=True, table_format="delta")
+    first = publish_documents(archive, delivery, snapshot)
+    with TestClient(create_app(Settings(lake_directory=archive.root))) as client:
+        base = "/api/v1/corpus/"
+        assert client.get(base + "summary").json()["release_id"] == first
+        write_rows(
+            delivery,
+            "articles",
+            [
+                [
+                    "001",
+                    "Revised Delta publication",
+                    "2020-01-01",
+                    "",
+                    "Abstract",
+                    "1",
+                    "1",
+                    "True",
+                ]
+            ],
+        )
+        revised = tmp_path / "revised.sqlite"
+        ingest(delivery, revised)
+        second = publish_documents(archive, delivery, revised, first)
+        assert client.get(base + "summary").json()["release_id"] == second
+        assert client.get(base + "articles/001").json()["document"]["title"] == (
+            "Revised Delta publication"
+        )
+        historical = client.get(base + "articles/001", params={"release_id": first})
+        assert historical.headers["x-analytics-release"] == first
+        assert historical.json()["document"]["title"] == "Text mining"
+        assert (
+            client.get(base + "articles", params={"release_id": first}).json()["total"]
+            == 3
+        )
+        assert client.get(base + "articles").json()["total"] == 1
+
+    rollback = Settings(
+        lake_directory=archive.root,
+        corpus_database=snapshot,
+        corpus_read_backend="sqlite",
+    )
+    with TestClient(create_app(rollback)) as client:
+        response = client.get(base + "summary", params={"release_id": first})
+        assert response.status_code == 200
+        assert response.json()["release_id"] == first
+        assert response.headers["x-analytics-corpus-backend"] == "sqlite"
+        response = client.get(base + "summary", params={"release_id": second})
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "corpus_release_mismatch"
+
+
+def test_delta_missing_tables_and_tampered_files_do_not_fall_back(delivery, tmp_path):
+    snapshot = tmp_path / "legacy.sqlite"
+    ingest(delivery, snapshot)
+    parquet = LayerStore(tmp_path / "parquet", create=True, table_format="parquet")
+    publish_documents(parquet, delivery, snapshot)
+    configured = Settings(lake_directory=parquet.root, corpus_database=snapshot)
+    with TestClient(create_app(configured)) as client:
+        response = client.get("/api/v1/corpus/articles")
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "corpus_delta_unavailable"
+    lake = LayerStore(tmp_path / "delta", create=True, table_format="delta")
+    publish_documents(lake, delivery, snapshot)
+    path = next((lake.root / "tables" / "silver_articles").glob("*.parquet"))
+    with path.open("ab") as stream:
+        stream.write(b"tamper-fixture")
+    configured.lake_directory = lake.root
+    with TestClient(create_app(configured)) as client:
+        response = client.get("/api/v1/corpus/articles")
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "layer_integrity"
 
 
 def test_queries_preparation_quality_and_api(delivery, tmp_path):

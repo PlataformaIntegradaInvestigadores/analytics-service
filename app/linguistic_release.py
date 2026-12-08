@@ -154,7 +154,7 @@ def _derived_tables(study, candidates, prepared, model):
     }
 
 
-def _study_for_dashboard(study, model, candidates, prepared, output):
+def _study_for_dashboard(study, model, candidates, prepared, output, catalog):
     chosen = next(c for c in candidates if c["model_id"] == model["model_id"])
     fit = study["protocol"]["topic_fit_end"]
     cutoff = study["protocol"]["validation_end"]
@@ -171,6 +171,9 @@ def _study_for_dashboard(study, model, candidates, prepared, output):
     attributes = ("mean_npmi", "term_diversity", "document_count")
     dashboard = {
         **study,
+        "topics": [
+            {**topic, **catalog.get(topic["topic_id"], {})} for topic in study["topics"]
+        ],
         "topic_quality_train": {k: chosen["training"][k] for k in attributes},
         "topic_quality_test": {k: diagnostic[k] for k in attributes},
         "topic_candidates": [
@@ -194,6 +197,38 @@ def _study_for_dashboard(study, model, candidates, prepared, output):
     dashboard.pop("report_sha256")
     dashboard["report_sha256"] = fingerprint(dashboard)
     save(output, dashboard)
+
+
+def reviewed_catalog(judgment, study):
+    records = judgment["topics_reviewed"]
+    expected = {topic["topic_id"] for topic in study["topics"]}
+    if all(isinstance(record, str) for record in records):
+        if len(records) == len(expected) and set(records) == expected:
+            return {}
+    elif all(isinstance(record, dict) for record in records):
+        catalog = {}
+        for record in records:
+            topic = record.get("topic_id")
+            label = record.get("label")
+            scope = record.get("scope")
+            if (
+                not isinstance(topic, str)
+                or not isinstance(label, str)
+                or not isinstance(scope, str)
+                or not 0 < len(label.strip()) <= 80
+                or not 0 < len(scope.strip()) <= 320
+                or topic in catalog
+            ):
+                break
+            catalog[topic] = {"label": label.strip(), "scope": scope.strip()}
+        else:
+            if set(catalog) == expected and len(
+                {row["label"].casefold() for row in catalog.values()}
+            ) == len(expected):
+                return catalog
+    raise AnalyticsError(
+        "incomplete_topic_catalog", "Review every topic with a unique label"
+    )
 
 
 def publish(reference, directory, destination, plan, semantic):
@@ -223,6 +258,15 @@ def publish(reference, directory, destination, plan, semantic):
     ):
         raise AnalyticsError(
             "semantic_review_required", "Use the matching technical semantic review"
+        )
+    catalog = reviewed_catalog(judgment, study)
+    if (
+        study["identity"]["protocol"].get("references")
+        == "published parent and predecessor"
+        and not catalog
+    ):
+        raise AnalyticsError(
+            "incomplete_topic_catalog", "Use reviewed labels and scope for every topic"
         )
     reference_archive = LayerStore(reference)
     parent = reference_archive.release(
@@ -257,7 +301,7 @@ def publish(reference, directory, destination, plan, semantic):
     model = ModelStore(directory / "models.sqlite").load(study["topic_model_id"])
     candidates = read(directory / "topic-experiment.json")
     dashboard_path = directory / "release-study.json"
-    _study_for_dashboard(study, model, candidates, prepared, dashboard_path)
+    _study_for_dashboard(study, model, candidates, prepared, dashboard_path, catalog)
     tables = _derived_tables(study, candidates, prepared, model)
     tables.update(
         {
