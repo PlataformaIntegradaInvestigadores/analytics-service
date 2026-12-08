@@ -28,7 +28,10 @@ def test_language_and_proper_name_are_preserved_when_uncertain():
 
 
 def test_protected_phrases_and_cross_language_ambiguity():
-    raw = "Islas Galápagos; Galápagos Islands; Canary Islands; islands; genes; INF; <p>TiO<sub>2</sub></p>"
+    raw = (
+        "Islas Galápagos; Galápagos Islands; Canary Islands; islands; genes; INF; "
+        "<p>TiO<sub>2</sub></p>"
+    )
     clean, lang = normalize_model_text(raw)
     assert lang == "unknown"
     assert clean.count("galapagos_islands") == 2

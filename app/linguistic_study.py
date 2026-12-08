@@ -22,12 +22,12 @@ from app.domain.linguistic_quality import (
     BLOCK_MARKUP,
     BOILERPLATE,
     LEMMAS,
-    PHRASES,
-    SHORT_FORMS,
     MARKERS,
     MARKUP,
+    PHRASES,
     POLICY,
     PROPER,
+    SHORT_FORMS,
     audit_tokens,
     normalize_model_text,
 )
@@ -291,7 +291,7 @@ def fit_candidates(
 
 
 def published_references(archive, parent_id, expected_model, raw, corrected, protocol):
-    """Score the exact prior models on their own stored text and a common token space."""
+    """Score prior models on stored text and a common token space."""
     current = archive.release(parent_id)
     previous = archive.release(current["parent"])
     cohort = {(d["document_id"], d["article_id"], d["year"]) for d in raw}
