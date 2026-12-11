@@ -38,6 +38,14 @@ def annual_rows(points):
     return rows
 
 
+def recent_count_forecasts(row):
+    last, middle, first = (math.expm1(value) for value in row["features"][:3])
+    return {
+        "mean3": (first + middle + last) / 3,
+        "drift3": max(0.0, last + (last - first) / 2),
+    }
+
+
 def train_ridge(rows, alpha, reference=None):
     import numpy as np
     from sklearn.linear_model import Ridge

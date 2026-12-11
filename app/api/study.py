@@ -95,6 +95,13 @@ def study(request: Request, release_id: str | None = None):
                 archive.read_table(release, "gold_topic_comparison"),
                 data["topic_model_id"],
             )
+        if "preprocessing" in release["lineage"] and "topic_comparison" in data:
+            comparison = data["topic_comparison"]
+            comparison["selected_by_validation"] = next(
+                c["candidate_id"]
+                for c in comparison["candidates"]
+                if c["model_id"] == data["topic_model_id"]
+            )
         data["storage_lineage"] = {
             "release_id": release["release_id"],
             "storage_scope": release["storage_scope"],

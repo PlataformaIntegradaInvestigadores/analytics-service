@@ -16,6 +16,7 @@ from app.api.topic_map import router as topic_map_router
 from app.api.workflow import router as workflow_router
 from app.core.config import Settings
 from app.core.request_limits import RequestBodyLimitMiddleware
+from app.data.delta_documents import DeltaCorpusCache
 from app.domain.common import AnalyticsError
 
 
@@ -30,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=__version__,
     )
     application.state.settings = settings
+    application.state.delta_corpora = DeltaCorpusCache()
     application.add_middleware(
         RequestBodyLimitMiddleware, max_bytes=settings.max_request_bytes
     )

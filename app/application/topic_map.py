@@ -4,6 +4,7 @@ import json
 import math
 from collections import Counter
 
+from app.application.topic_terms import topic_term_weights
 from app.domain.common import AnalyticsError, fingerprint
 
 
@@ -61,7 +62,16 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         if (start is None or document["year"] >= start) and (
             end is None or document["year"] <= end
         ):
-            selected.append({**document, "topic_id": topic})
+            total_weight = math.fsum(weights)
+            selected.append(
+                {
+                    **document,
+                    "topic_id": topic,
+                    "assignment_share": (
+                        max(weights) / total_weight if total_weight else 0
+                    ),
+                }
+            )
             counts[topic] += 1
     for point in archive.read_table(release, "gold_annual_series"):
         if point["count"] != all_counts[(point["year"], point["topic_id"])]:
@@ -73,6 +83,12 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         {
             "topic_id": t["topic_id"],
             "terms": t["terms"],
+            "search_terms": (
+                list(topic_term_weights(model, t))
+                if "vocabulary" in model
+                else t["terms"]
+            ),
+            **{key: t[key] for key in ("label", "scope") if key in t},
             "count": counts[t["topic_id"]],
             "share": counts[t["topic_id"]] / denominator if denominator else 0,
         }

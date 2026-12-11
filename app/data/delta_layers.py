@@ -34,17 +34,17 @@ def _files_digest(table, path):
     return fingerprint(files)
 
 
-def read_snapshot(path, spec):
+def read_snapshot(path, spec, *, columns=None):
     table = _open(path, spec["version"])
     if _files_digest(table, path) != spec["files_sha256"]:
         raise AnalyticsError("layer_integrity", "Delta data files differ from release")
+    schema = pa.schema(table.schema().to_arrow())
     try:
-        result = table.to_pyarrow_table(engine="datafusion")
+        result = table.to_pyarrow_table(columns=columns, engine="datafusion")
     except (DeltaError, OSError, ValueError) as exc:
         raise AnalyticsError(
             "layer_integrity", "Cannot read pinned Delta data"
         ) from exc
-    schema = pa.schema(table.schema().to_arrow())
     # Delta represents ordinary UTF-8 as Arrow large_string/string_view on some engines.
     declared = pa.schema([(k, pa.type_for_alias(v)) for k, v in spec["schema"].items()])
     if set(schema.names) != set(declared.names) or result.num_rows != spec["rows"]:
@@ -67,7 +67,10 @@ def read_snapshot(path, spec):
     )
     if normalized != expected:
         raise AnalyticsError("layer_integrity", "Delta column types differ")
-    return result.select(schema.names).cast(expected)
+    selected = schema.names if columns is None else columns
+    return result.select(selected).cast(
+        pa.schema([expected.field(k) for k in selected])
+    )
 
 
 def publish_snapshot(path, parquet, spec, previous=None):
