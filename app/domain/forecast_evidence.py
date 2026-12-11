@@ -2,7 +2,7 @@
 
 import math
 
-from app.domain.annual_prediction import annual_rows, metrics
+from app.domain.annual_prediction import annual_rows, metrics, recent_count_forecasts
 from app.domain.common import AnalyticsError
 
 
@@ -59,6 +59,20 @@ def forecast_comparison(series, protocol, prediction):
         rows.update({(topic, row["year"]): row for row in annual_rows(points)})
 
     result = {}
+    alternatives = {key: recent_count_forecasts(row) for key, row in rows.items()}
+
+    def alternative_metrics(records):
+        return {
+            method: metrics(
+                [record["observed"] for record in records],
+                [
+                    alternatives[record["topic_id"], record["year"]][method]
+                    for record in records
+                ],
+            )
+            for method in ("mean3", "drift3")
+        }
+
     for name, lower, upper, group, summary in (
         ("validation", fit, validation, "validation_records", "validation"),
         ("diagnostic", validation, end, "test_records", "test"),
@@ -86,6 +100,13 @@ def forecast_comparison(series, protocol, prediction):
             "start_year": lower + 1,
             "end_year": upper,
             "overall": comparison,
+            "alternative_metrics": alternative_metrics(records),
+            "alternative_by_topic": {
+                topic: alternative_metrics(
+                    [row for row in records if row["topic_id"] == topic]
+                )
+                for topic in sorted(series)
+            },
             "by_topic": {
                 topic: _comparison([row for row in records if row["topic_id"] == topic])
                 for topic in sorted(series)
@@ -101,6 +122,23 @@ def forecast_comparison(series, protocol, prediction):
     )
     return {
         **result,
+        "alternative_projections": {
+            topic: alternatives[topic, end + 1] for topic in series
+        },
+        "alternative_explanations": {
+            topic: {
+                str(year): {
+                    "counts": [
+                        {"year": point["year"], "count": point["count"]}
+                        for point in points
+                        if year - 3 <= point["year"] < year
+                    ],
+                    "estimates": alternatives[topic, year],
+                }
+                for year in range(fit + 1, end + 2)
+            }
+            for topic, points in series.items()
+        },
         "unit": "articles_per_topic_year",
         "horizon_years": 1,
         "diagnostic_scope": "previously_observed_exploratory",

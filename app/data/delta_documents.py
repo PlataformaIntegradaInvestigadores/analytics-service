@@ -211,10 +211,18 @@ class DeltaCorpus:
                 for label, identifier, folded_label, folded_alt in self._authors
                 if term in identifier or term in folded_label or term in folded_alt
             )
-        return [
-            {"value": identifier, "label": label}
-            for identifier, label in islice(values, limit)
-        ]
+        options = list(islice(values, limit))
+        if not options and len(term) >= 3 and not term.isdecimal():
+            entries = (
+                ((name, name, (name,)) for name in self._descriptor_terms)
+                if kind == "descriptor"
+                else (
+                    (identifier, label, (folded_label, folded_alt))
+                    for label, identifier, folded_label, folded_alt in self._authors
+                )
+            )
+            options = documents.nearby_filter_values(term, entries, limit)
+        return [{"value": identifier, "label": label} for identifier, label in options]
 
     def summary(self):
         return documents.corpus_summary(self._origin)

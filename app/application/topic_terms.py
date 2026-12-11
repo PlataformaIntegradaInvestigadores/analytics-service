@@ -1,5 +1,7 @@
 """Versioned topic vocabulary and document-level presence."""
 
+import re
+import unicodedata
 from collections import Counter
 
 from app.domain.common import AnalyticsError
@@ -7,31 +9,41 @@ from app.domain.common import AnalyticsError
 
 def topic_term_weights(model, node):
     component = model["components"][int(node["topic_id"].split("-")[-1])]
-    return {
-        term: component[model["vocabulary"][term]]
-        for term in node["terms"]
-        if term in model["vocabulary"]
-    }
+    vocabulary = model["vocabulary"]
+    ranked = sorted(vocabulary, key=lambda term: (-component[vocabulary[term]], term))
+    terms = dict.fromkeys(
+        [
+            *node["terms"],
+            *[term for term in ranked[:30] if component[vocabulary[term]] > 0],
+        ]
+    )
+    return {term: component[vocabulary[term]] for term in terms if term in vocabulary}
 
 
 def term_membership(documents, terms, model):
-    from sklearn.feature_extraction.text import CountVectorizer
-
     if not documents or not terms:
         return []
-    names = sorted(terms)
     configuration = model["configuration"].get("vectorizer", {})
-    vectorizer = CountVectorizer(
-        vocabulary={term: i for i, term in enumerate(names)},
-        binary=True,
-        strip_accents=configuration.get("strip_accents"),
-        token_pattern=configuration.get("token_pattern", r"(?u)\b\w\w+\b"),
-    )
-    rows = vectorizer.transform([d["text"] for d in documents]).tocoo()
-    return [
-        {"article_id": documents[i]["article_id"], "term": names[j]}
-        for i, j in zip(rows.row, rows.col, strict=True)
-    ]
+    token_pattern = re.compile(configuration.get("token_pattern", r"(?u)\b\w\w+\b"))
+    strip_accents = configuration.get("strip_accents")
+    vocabulary = set(terms)
+    matches = []
+    # Replay the published unigram analyzer against already prepared text.
+    for document in documents:
+        text = document["text"].lower()
+        if strip_accents:
+            decomposed = unicodedata.normalize("NFKD", text)
+            if strip_accents == "ascii":
+                text = decomposed.encode("ascii", "ignore").decode("ascii")
+            elif strip_accents == "unicode":
+                text = "".join(
+                    char for char in decomposed if not unicodedata.combining(char)
+                )
+        matches.extend(
+            {"article_id": document["article_id"], "term": term}
+            for term in sorted(vocabulary.intersection(token_pattern.findall(text)))
+        )
+    return matches
 
 
 def topic_term_data(archive, release, result, node, documents):
@@ -53,6 +65,14 @@ def topic_term_data(archive, release, result, node, documents):
             .select(["article_id", "term"])
             .to_pylist()
         )
+        # The historical index covers the original displayed terms.
+        indexed = set(
+            table.filter(pc.equal(table["topic_id"], node["topic_id"]))[
+                "term"
+            ].to_pylist()
+        )
+        uncatalogued = set(weights).difference(indexed, node["terms"])
+        rows.extend(term_membership(documents, uncatalogued, model))
     else:
         rows = term_membership(documents, weights, model)
     matches = {(r["term"], r["article_id"]) for r in rows}

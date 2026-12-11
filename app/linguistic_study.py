@@ -159,7 +159,7 @@ def documents_of(documents, low, high):
     return [d for d in documents if low <= d["year"] <= high]
 
 
-def choice(candidates, max_npmi_loss=0.035):
+def choice(candidates, max_npmi_loss=0.035, *, allow_equal_redundancy=False):
     baseline = candidates[0]
     good = [
         c
@@ -168,8 +168,15 @@ def choice(candidates, max_npmi_loss=0.035):
         and c["validation"]["coverage"] >= baseline["validation"]["coverage"] - 0.01
         and c["validation"]["common_reference_npmi"]
         >= baseline["validation"]["common_reference_npmi"] - max_npmi_loss
-        and c["validation"]["lexical_redundancy"]
-        < baseline["validation"]["lexical_redundancy"]
+        and (
+            c["validation"]["lexical_redundancy"]
+            < baseline["validation"]["lexical_redundancy"]
+            or (
+                allow_equal_redundancy
+                and c["validation"]["lexical_redundancy"]
+                == baseline["validation"]["lexical_redundancy"]
+            )
+        )
         and c["seed_stability"] >= 0.65
         and min(c["validation"]["topic_sizes"]) >= 20
     ]
@@ -463,6 +470,7 @@ def run(
     out,
     workers=1,
     reference_archive=None,
+    expanded_grid=False,
 ):
     out = Path(out).resolve()
     if out.is_relative_to(Path(__file__).resolve().parents[1]):
@@ -477,6 +485,8 @@ def run(
     baseline_hash = sha256_file(Path(baseline_sqlite))
     base = ModelStore(baseline_sqlite).load(baseline_model_id)
     grid = CANDIDATE_GRID if reference_archive else GRID
+    if expanded_grid:
+        grid = [("corrected", k) for k in (16, 18, 20)]
     protocol_spec = {
         "study": protocol.model_dump(),
         "grid": grid,
@@ -501,8 +511,10 @@ def run(
         "baseline_model_id": baseline_model_id,
         "decision": (
             "corrected admissible if validation coverage loss <= .01, "
-            "common NPMI loss <= .035, redundancy lower, matched cosine >= .65 "
-            "and >=20 documents per theme. Rank by rounded common NPMI, "
+            "common NPMI loss <= .035, matched cosine >= .65 "
+            "and >=20 documents per theme. "
+            + ("Redundancy no higher. " if expanded_grid else "Redundancy lower. ")
+            + "Rank by rounded common NPMI, "
             "stability and smaller k. Do not use diagnosis in selection."
         ),
     }
@@ -539,7 +551,7 @@ def run(
     for frozen in frozen_models:
         store.save(frozen)
     save(out / "topic-experiment.json", candidates)
-    selected = choice(candidates)
+    selected = choice(candidates, allow_equal_redundancy=expanded_grid)
     if selected is None:
         save(
             out / "decision.json",
@@ -686,7 +698,10 @@ def main():
         p.add_argument("--" + arg, required=True)
     p.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=1)
     p.add_argument("--reference-archive", type=Path)
+    p.add_argument("--expanded-grid", action="store_true")
     a = p.parse_args()
+    if a.expanded_grid and not a.reference_archive:
+        p.error("--expanded-grid requires --reference-archive")
     print(
         canonical_json(
             run(
@@ -698,6 +713,7 @@ def main():
                 a.output,
                 a.workers,
                 a.reference_archive,
+                a.expanded_grid,
             )
         )
     )

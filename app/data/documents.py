@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 from collections import Counter
 from contextlib import closing, contextmanager
+from difflib import get_close_matches
 from pathlib import Path
 
 from app.core.provenance import source_files
@@ -180,6 +181,22 @@ def author_label(first, last, alternate, identifier):
     return " ".join(parts) or alternate or identifier
 
 
+def nearby_filter_values(query, values, limit):
+    """Suggest actual catalog entries for a misspelled name or descriptor."""
+    if len(query) < 3 or query.isdecimal():
+        return []
+    choices = {}
+    for identifier, label, aliases in values:
+        for alias in aliases:
+            if alias:
+                choices.setdefault(alias, (identifier, label))
+                for token in alias.split():
+                    if len(token) >= 3:
+                        choices.setdefault(token, (identifier, label))
+    ranked = get_close_matches(query, choices, n=limit, cutoff=0.70)
+    return list(dict.fromkeys(choices[name] for name in ranked))
+
+
 def filter_options(path, kind, query, limit):
     """Return bounded, exact filter values from the configured snapshot."""
     term = normalized(query)
@@ -216,7 +233,35 @@ def filter_options(path, kind, query, limit):
                 "WHERE instr(author_id,?)>0 ORDER BY author_id LIMIT ?",
                 (term, limit),
             )
-        return [{"value": value, "label": label} for value, label in rows]
+        matches = list(rows)
+        if not matches and len(term) >= 3 and not term.isdecimal():
+            if kind == "descriptor":
+                catalog = db.execute("SELECT DISTINCT canonical FROM descriptor_links")
+                entries = ((label, label, (normalized(label),)) for (label,) in catalog)
+            elif db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_authors'"
+            ).fetchone():
+                catalog = db.execute(
+                    "SELECT identifier, "
+                    "display_name(first_name,last_name,auth_name,identifier),"
+                    " auth_name FROM raw_authors a WHERE EXISTS "
+                    "(SELECT 1 FROM raw_articles_authors v JOIN raw_articles article "
+                    "ON article.identifier=v.article_id "
+                    "WHERE v.author_id=a.identifier) "
+                    "ORDER BY identifier"
+                )
+                entries = (
+                    (
+                        identifier,
+                        label,
+                        (normalized(label), normalized(alternate or "")),
+                    )
+                    for identifier, label, alternate in catalog
+                )
+            else:
+                entries = ()
+            matches = nearby_filter_values(term, entries, limit)
+        return [{"value": value, "label": label} for value, label in matches]
 
 
 def summary(path):

@@ -126,3 +126,27 @@ def test_api_configuration_filters_and_access():
         ).status_code
         == 401
     )
+
+
+def test_term_membership_matches_prepared_unigrams():
+    from app.application.topic_terms import term_membership
+
+    docs = [
+        {"article_id": "a", "text": "Forest foresté foréSt water 123"},
+        {"article_id": "b", "text": "FORESTAL waters water, water"},
+    ]
+    vocabulary = ["forest", "water", "123"]
+    model = {
+        "configuration": {
+            "vectorizer": {
+                "strip_accents": "unicode",
+                "token_pattern": r"(?u)\b[^\W\d_]{2,}\b",
+            }
+        }
+    }
+
+    assert term_membership(docs, vocabulary, model) == [
+        {"article_id": "a", "term": "forest"},
+        {"article_id": "a", "term": "water"},
+        {"article_id": "b", "term": "water"},
+    ]

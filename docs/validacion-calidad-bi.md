@@ -32,3 +32,84 @@ Registrar identificador seudónimo, orden, versión, tarea, resultado (correcto,
 ## Promoción y reproducción
 
 R42 (#242). La candidata local se conserva con sus hashes de entradas y salidas y un informe de decisiones. La promoción depende de las correcciones, las comprobaciones técnicas y la evaluación humana. La prueba independiente requiere que una persona autorizada reproduzca el mismo recorrido con la publicación fijada e identifique el protocolo, la revisión y los cambios de código correspondientes.
+
+
+## Exploración temática y pronóstico verificable
+
+### R36 y R38 · Modelos y criterios de lectura
+
+La cohorte conserva 33.761 artículos preparados. Ajuste temático hasta 2015,
+selección en 2016–2018 y diagnóstico previamente observado en 2019–2021.
+La referencia congelada de 10 temas obtuvo NPMI común 0,2896. Las variantes
+de 16, 18 y 20 obtuvieron 0,2820, 0,2829 y 0,2956. La candidata de 20
+mantuvo cobertura de validación de 100 %, similitud mínima media entre
+semillas de 0,939 y al menos 70 documentos por tema en esa partición.
+
+La inspección técnica encontró una separación aprovechable entre
+tecnologías educativas, control e ingeniería y desarrollo social. También
+se distinguen ecología forestal y carbono, conservación insular y agua y
+suelos. Persisten cruces entre temas de taxonomía y física de partículas.
+Las etiquetas inglesas se apoyan en términos y títulos representativos y
+son provisionales hasta contar con revisión independiente.
+
+`tools.verify_forecast_increment` reproduce 15 configuraciones y guarda,
+por publicación, sus pares tema–año, MAE, RMSE, sesgo, error absoluto,
+desglose por tema y año, orden de selección y huella de la estimación de
+2022. En cada año solo usa observaciones anteriores. La deriva seleccionada
+por 2016–2018 obtuvo MAE 41,58 y 60,38 en la publicación de diez temas, y
+22,79 y 32,67 en la candidata de veinte. Para Ridge reescalado con alfa 1
+fueron 46,27 y 75,97, y 25,95 y 41,25, respectivamente. Los errores de
+publicaciones con diferentes números de temas corresponden a unidades
+distintas de agregación. La comparación válida se realiza dentro de la
+misma publicación.
+
+### R31, R39 y R40 · Del tema al documento
+
+El mapa muestra solo los enlaces del nodo activo en la tabla de relaciones
+y recupera la red al limpiar la selección. El vocabulario pasa primero por
+los pesos positivos del componente NMF, con un máximo de 30 candidatos para
+acotar el trabajo y mantener legibilidad. El ranking se ordena por
+presencia real en los artículos asignados al tema dentro del período.
+La vista inicial destaca términos presentes en al menos el 5 % y permite
+mostrar todos los que tengan soporte, en bloques de diez. El peso NMF se
+conserva en el contrato técnico y se distingue de la proporción documental.
+La ficha de detalle conserva artículo, tema, término, período y publicación
+al volver al mapa. Esa trazabilidad justifica mantener Documentos en el
+recorrido del estudio.
+
+### R43 y R44 · Contrato de ingesta y corte de 2022
+
+La entrada mínima es un identificador bibliográfico estable, fecha de
+publicación, título y resumen. Se admite DOI cuando exista. Antes de cargar,
+registrar fuente, autorización de uso, fecha de extracción, criterio de
+inclusión, precisión de fechas, cobertura por mes y año, valores ausentes y
+duplicados. Conciliar por identificador y por DOI normalizado cuando ambos
+existan. Los casos en conflicto quedan en un reporte explícito. Aplicar el
+mismo procedimiento de preparación de la cohorte histórica y probar una
+publicación separada con la huella de la fuente. El catálogo disponible
+contiene 2.972 registros de 2022, 2.895 con resumen, con caída de cobertura
+durante el segundo semestre. La fecha de corte requiere confirmación.
+
+El reporte de congelación fija la publicación, ID de modelo temático,
+huella de series, corte, pronósticos, referencia y huella del artefacto.
+Antes de evaluar 2022 se debe justificar que su universo de inclusión y
+su cobertura son comparables. Tras deduplicar el año completo, aplicar el
+modelo previamente ajustado y contrastar sus conteos con las proyecciones
+congeladas. Si la cobertura queda sin confirmar, reportar sensibilidad
+y evitar interpretar la diferencia como error sobre el año completo.
+El acceso y la ingestión institucional están pendientes.
+
+### R41 · Instrumento propuesto para el recorrido actualizado
+
+| Tarea para el participante | Evidencia de éxito |
+| --- | --- |
+| Identificar un conteo de la serie y una proyección para el año siguiente | Identifica año, corte, método y naturaleza observada o proyectada. |
+| Buscar un tema con una palabra incompleta o mal escrita | Usa una sugerencia pertinente y llega al tema correcto. |
+| Comprobar qué artículos respaldan el porcentaje de un término | Interpreta el denominador, abre una ficha y vuelve al mismo contexto. |
+
+Registrar versión, resultado correcto/parcial/incorrecto/abandono, tiempo
+desde la consigna, ayudas, error de interpretación y respuesta sobre uso
+práctico. Revisar el instrumento con la tutora antes de convocar y procesar
+resultados reales con el criterio de R33. Registrar explícitamente los
+datos faltantes de cada sesión. Este instrumento todavía no aporta
+resultados de participantes.
