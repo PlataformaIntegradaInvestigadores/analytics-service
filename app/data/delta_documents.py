@@ -129,7 +129,7 @@ class DeltaCorpus:
 
         lineage = release["lineage"]
         self._origin = {
-            "source": "centinela-research-delivery",
+            "source": lineage.get("source", "centinela-research-delivery"),
             "source_version": lineage["dataset"],
             "source_sha256": lineage["source_sha256"],
             "use_scope": "research_authorized_as_declared",

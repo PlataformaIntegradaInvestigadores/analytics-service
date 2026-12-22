@@ -25,4 +25,11 @@ COPY --chown=appuser:appuser tools/project_topic_graph.py ./tools/
 USER appuser
 ENTRYPOINT ["python", "-m", "tools.project_topic_graph"]
 
+FROM analytics-runtime AS catalog-worker
+USER root
+COPY requirements-modeling.txt ./
+RUN pip install --no-cache-dir -r requirements-modeling.txt
+USER appuser
+ENTRYPOINT ["python", "-m", "app.catalog_publication"]
+
 FROM analytics-runtime AS service
