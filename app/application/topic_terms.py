@@ -20,18 +20,16 @@ def topic_term_weights(model, node):
     return {term: component[vocabulary[term]] for term in terms if term in vocabulary}
 
 
-def term_membership(documents, terms, model):
-    if not documents or not terms:
-        return []
+def prepared_token_sets(documents, vocabulary, model):
+    if not vocabulary:
+        return
     configuration = model["configuration"].get("vectorizer", {})
     token_pattern = re.compile(configuration.get("token_pattern", r"(?u)\b\w\w+\b"))
     strip_accents = configuration.get("strip_accents")
-    vocabulary = set(terms)
-    matches = []
     # Replay the published unigram analyzer against already prepared text.
     for document in documents:
         text = document["text"].lower()
-        if strip_accents:
+        if strip_accents and not text.isascii():
             decomposed = unicodedata.normalize("NFKD", text)
             if strip_accents == "ascii":
                 text = decomposed.encode("ascii", "ignore").decode("ascii")
@@ -39,11 +37,33 @@ def term_membership(documents, terms, model):
                 text = "".join(
                     char for char in decomposed if not unicodedata.combining(char)
                 )
-        matches.extend(
-            {"article_id": document["article_id"], "term": term}
-            for term in sorted(vocabulary.intersection(token_pattern.findall(text)))
+        yield document["article_id"], vocabulary.intersection(
+            token_pattern.findall(text)
         )
-    return matches
+
+
+def term_membership(documents, terms, model):
+    return [
+        {"article_id": article_id, "term": term}
+        for article_id, tokens in prepared_token_sets(documents, set(terms), model)
+        for term in sorted(tokens)
+    ]
+
+
+def corpus_term_ranking(documents, vocabulary, model):
+    counts = Counter()
+    for _, tokens in prepared_token_sets(documents, vocabulary, model):
+        counts.update(tokens)
+    denominator = len(documents)
+    return [
+        {
+            "term": term,
+            "article_count": count,
+            "denominator": denominator,
+            "share": count / denominator,
+        }
+        for term, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
 
 
 def topic_term_data(archive, release, result, node, documents):

@@ -196,6 +196,20 @@ def test_publish_and_query_preserves_historical_release(lexical_run, tmp_path):
             page = client.get(
                 path + "/documents", params={**params, "offset": 3}
             ).json()
+            chronological = client.get(
+                path + "/documents",
+                params={**params, "representative": False, "limit": 50},
+            ).json()
+            by_id = {d["article_id"]: d for d in chronological["items"]}
+            for document in docs["items"]:
+                assert (
+                    by_id[document["article_id"]]["assignment_share"]
+                    == document["assignment_share"]
+                )
+                assert (
+                    by_id[document["article_id"]]["abstract_excerpt"]
+                    == document["abstract_excerpt"]
+                )
             assert docs["total"] == term["article_count"]
             assert term["share"] == term["article_count"] / terms["denominator"]
             assert all(

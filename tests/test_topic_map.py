@@ -83,13 +83,17 @@ def test_frozen_cosine_filters_denominators_and_ties(tmp_path):
         frozen_map(archive, release, threshold=float("nan"))
 
 
-@pytest.mark.parametrize("mutation", ["duplicate", "mismatch", "series", "fingerprint"])
+@pytest.mark.parametrize(
+    "mutation", ["duplicate", "duplicate_article", "mismatch", "series", "fingerprint"]
+)
 def test_corrupt_inputs_rejected(tmp_path, mutation):
     archive = Archive(tmp_path)
     if mutation == "duplicate":
         archive.tables["silver_prepared_documents"].append(
             archive.tables["silver_prepared_documents"][0]
         )
+    elif mutation == "duplicate_article":
+        archive.tables["silver_prepared_documents"][1]["article_id"] = "0"
     elif mutation == "mismatch":
         archive.tables["silver_topic_assignments"][0]["topic_id"] = "topic-1"
     elif mutation == "series":
@@ -149,4 +153,20 @@ def test_term_membership_matches_prepared_unigrams():
         {"article_id": "a", "term": "forest"},
         {"article_id": "a", "term": "water"},
         {"article_id": "b", "term": "water"},
+    ]
+
+
+def test_general_ranking_counts_unique_presence_over_all_prepared_articles():
+    from app.application.topic_terms import corpus_term_ranking
+
+    documents = [
+        {"article_id": "a", "text": "forest forests forest water"},
+        {"article_id": "b", "text": "water"},
+        {"article_id": "c", "text": "other"},
+    ]
+    assert corpus_term_ranking(
+        documents, {"forest", "water"}, {"configuration": {}}
+    ) == [
+        {"term": "water", "article_count": 2, "denominator": 3, "share": 2 / 3},
+        {"term": "forest", "article_count": 1, "denominator": 3, "share": 1 / 3},
     ]
