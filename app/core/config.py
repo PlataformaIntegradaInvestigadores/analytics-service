@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     lake_directory: Path | None = None
     identity_validation_url: str | None = None
     identity_allowed_users: list[str] = Field(default_factory=list)
+    # "allowlist": only identity_allowed_users may read. "authenticated": any
+    # validated Centinela access token may read; the allowlist is then ignored.
+    identity_access_policy: Literal["allowlist", "authenticated"] = "allowlist"
     identity_timeout_seconds: float = Field(default=3.0, ge=0.1, le=10)
     corpus_database: Path | None = None
     corpus_read_backend: Literal["delta", "sqlite"] | None = None

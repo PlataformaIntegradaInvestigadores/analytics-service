@@ -27,7 +27,9 @@ exponen metadatos, sin descargas de corpus, modelos o documentos privados.
 
 En staging/producción las consultas requieren un bearer validado mediante el
 endpoint existente de identity-service y una lista explícita de principales
-autorizados. La ausencia de configuración bloquea el acceso. La API no confía en
+autorizados. Con `ANALYTICS_IDENTITY_ACCESS_POLICY=authenticated` basta una
+cuenta de Centinela con token de acceso válido y la lista se ignora; el valor
+por defecto `allowlist` mantiene la lista. La ausencia de configuración bloquea el acceso. La API no confía en
 cabeceras de principal suministradas por clientes. Las operaciones de procesamiento
 y escritura siguen locales. El gateway aplica `auth_request` y la API vuelve a
 validar identidad para impedir el acceso directo sin autorización. No se comparten
