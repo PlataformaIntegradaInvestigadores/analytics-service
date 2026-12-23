@@ -130,6 +130,14 @@ def review(request: Request):
     if root is not None:
         archive = LayerStore(root)
         release = archive.release()
+        if "review_results" not in release["blobs"]:
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "review_pending",
+                    "message": "This publication has no completed research review",
+                },
+            )
         data = json.loads(archive.read_blob(release, "review_results"))
         expected = data.pop("report_sha256", None)
         if (

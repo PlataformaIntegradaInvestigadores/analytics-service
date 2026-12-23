@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -33,6 +33,29 @@ def validate_url(value):
             "catalog_url", "Use an endpoint without credentials, query or fragment"
         )
     return value
+
+
+def next_page_number(value, endpoint, page_size):
+    """Read pagination URLs but always send requests to the configured endpoint."""
+    if value is None or type(value) is int:
+        return value
+    if not isinstance(value, str):
+        raise AnalyticsError("catalog_pagination", "Expected page number or URL")
+    parsed = urlsplit(value)
+    query = parse_qs(parsed.query)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+        or parsed.path != urlsplit(endpoint).path
+        or set(query) != {"page", "page_size"}
+        or len(query["page"]) != 1
+        or query["page_size"] != [str(page_size)]
+        or not query["page"][0].isdigit()
+    ):
+        raise AnalyticsError("catalog_pagination", "Unexpected pagination URL")
+    return int(query["page"][0])
 
 
 def fetch_page(client, url, page, page_size):
@@ -150,7 +173,7 @@ def ingest(
                                 (identifier, encoded),
                             )
                         received += 1
-                    page = payload["next_page"]
+                    page = next_page_number(payload["next_page"], url, page_size)
                     if page is not None and not rows:
                         raise AnalyticsError(
                             "catalog_pagination", "Empty nonterminal page"
@@ -186,8 +209,20 @@ def ingest(
                         )
                     doc = result["documents"][0]
                     # Keep source topics separate from learned NMF topics.
-                    doc["keywords"] = []
-                    doc["source_corpus_flag"] = "unavailable"
+                    topics = row.get("topics") or []
+                    affiliations = row.get("affiliations") or []
+                    if not isinstance(topics, list) or not all(
+                        isinstance(t, str) for t in topics
+                    ):
+                        raise AnalyticsError("catalog_schema", "Expected topic names")
+                    if not isinstance(affiliations, list) or not all(
+                        isinstance(a, str) for a in affiliations
+                    ):
+                        raise AnalyticsError(
+                            "catalog_schema", "Expected affiliation names"
+                        )
+                    doc["keywords"] = sorted({t.strip() for t in topics if t.strip()})
+                    doc["source_corpus_flag"] = str(row.get("corpus") or "unavailable")
                     doc["source_topics"] = row.get("topics", [])
                     doc["source_affiliations"] = row.get("affiliations", [])
                     db.execute(
@@ -220,6 +255,8 @@ def ingest(
             lineage = {
                 "source_version": source,
                 "source_endpoint": url,
+                "contract_reference": "search-service@39c1d41",
+                "descriptor_origin": "author_keywords_from_search_topics",
                 "approval_reference_sha256": fingerprint(approval_reference),
                 "retrieved_at": retrieved,
                 "received": received,

@@ -127,3 +127,45 @@ def test_exhausted_transport_retries_are_reported(tmp_path):
         with pytest.raises(AnalyticsError, match="request failed"):
             ingest(URL, tmp_path / "lake", "Approval", client=client)
     assert len(calls) == 3
+
+
+def test_search_service_url_pagination_exact_multiple(tmp_path):
+    calls = []
+
+    def handler(request):
+        page = int(request.url.params["page"])
+        calls.append(page)
+        rows = [article(str(page))] if page <= 2 else []
+        return httpx.Response(
+            200,
+            json={
+                "total": 2,
+                "articles": rows,
+                "next_page": (
+                    f"http://search-service:8001/api-se/v1/articles/?page={page+1}&page_size=1"
+                    if rows
+                    else None
+                ),
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = ingest(URL, tmp_path / "lake", "Approval", page_size=1, client=client)
+    assert result["articles"] == 2
+    assert calls == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        [],
+        "http://host/other?page=2&page_size=500",
+        "http://host/api-se/v1/articles/?page=bad&page_size=500",
+    ],
+)
+def test_rejects_invalid_next_page_contract(value):
+    from app.catalog import next_page_number
+
+    with pytest.raises(AnalyticsError):
+        next_page_number(value, URL, 500)

@@ -141,6 +141,7 @@ def publish(
         "lexical_policy": POLICY,
         "author_catalog_available": False,
         "source": "centinela-platform-api",
+        "descriptor_origin": "author_keywords_from_search_topics",
         "human_evaluation": "pending",
     }
     hashes = {corpus: sha256_file(corpus), plan: sha256_file(plan)}
@@ -183,7 +184,16 @@ def main():
         args.plan,
         args.work / "publication",
     )
-    print(canonical_json(result))
+    receipt = {
+        "status": "ready_for_institutional_verification",
+        "verification": result,
+        "publication_directory": str(args.work / "publication"),
+        "catalog_release_id": loaded["release_id"],
+        "protocol_sha256": sha256_file(args.protocol),
+        "plan_sha256": sha256_file(args.plan),
+    }
+    (args.work / "completion.json").write_text(canonical_json(receipt), encoding="utf8")
+    print(canonical_json(receipt))
 
 
 if __name__ == "__main__":

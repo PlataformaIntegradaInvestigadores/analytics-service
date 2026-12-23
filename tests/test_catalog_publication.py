@@ -79,6 +79,9 @@ def test_catalogue_to_queryable_analytical_publication(tmp_path, monkeypatch):
     with TestClient(
         create_app(Settings(lake_directory=target, corpus_read_backend="delta"))
     ) as client:
+        pending = client.get("/api/v1/study/review")
+        assert pending.status_code == 503
+        assert pending.json()["detail"]["code"] == "review_pending"
         study = client.get("/api/v1/study")
         assert study.status_code == 200, study.text
         graph = client.get("/api/v1/topic-map")
@@ -135,6 +138,11 @@ def test_catalogue_to_queryable_analytical_publication(tmp_path, monkeypatch):
         monkeypatch.setattr(catalog_publication, "ingest", load)
         catalog_publication.main()
     assert LayerStore(cli_work / "publication").verify()["status"] == "passed"
+    receipt = json.loads((cli_work / "completion.json").read_text())
+    assert receipt["catalog_release_id"] == loaded["release_id"]
+    from app.catalog_verify import verify
+
+    assert verify(cli_work / "publication")["source_articles"] == len(records)
     with pytest.raises(FileExistsError):
         prepare(intake, loaded["release_id"], corpus)
     report = tmp_path / "study" / "protocol.json"
