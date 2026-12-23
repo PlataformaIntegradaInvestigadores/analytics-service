@@ -11,6 +11,13 @@ services:
       - /tmp:size=64m,mode=1777
     ports:
       - "127.0.0.1:${ANALYTICS_PORT:-8006}:${ANALYTICS_PORT:-8006}"
+    # Server settings (identity validation, allowed principals, lake) come from .env.
+    env_file:
+      - path: .env
+        required: false
+    # Published lake written by the catalogue job; the service only reads it.
+    volumes:
+      - ${ANALYTICS_DATA_PATH:-./data}:/data:ro
     environment:
       ANALYTICS_ENVIRONMENT: ${ANALYTICS_ENVIRONMENT:-local}
       ANALYTICS_PUBLIC_BASE_PATH: ${ANALYTICS_PUBLIC_BASE_PATH:-/api/v1}
