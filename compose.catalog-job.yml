@@ -1,0 +1,29 @@
+services:
+  catalog-job:
+    image: ${CATALOG_WORKER_IMAGE:?Set a reviewed worker image}
+    build:
+      context: .
+      target: catalog-worker
+    environment:
+      ANALYTICS_CATALOG_URL: ${ANALYTICS_CATALOG_URL:?Set the internal catalogue URL}
+    command:
+      - --lake
+      - /data/catalog
+      - --work
+      - /data/runs/${CATALOG_RUN_ID:?Use a new run identifier}
+      - --plan
+      - /config/plan.pdf
+      - --protocol
+      - /config/protocol.json
+      - --approval-reference
+      - ${CATALOG_APPROVAL_REFERENCE:?Set the authorization reference}
+    volumes:
+      - ${CATALOG_DATA_PATH:?Set an absolute persistent data path}:/data
+      - ${CATALOG_CONFIG_PATH:?Set an absolute config directory}:/config:ro
+    networks:
+      - platform
+    restart: "no"
+networks:
+  platform:
+    external: true
+    name: ${CATALOG_NETWORK:?Set the existing platform network}

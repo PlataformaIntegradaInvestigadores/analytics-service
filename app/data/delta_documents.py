@@ -129,7 +129,7 @@ class DeltaCorpus:
 
         lineage = release["lineage"]
         self._origin = {
-            "source": "centinela-research-delivery",
+            "source": lineage.get("source", "centinela-research-delivery"),
             "source_version": lineage["dataset"],
             "source_sha256": lineage["source_sha256"],
             "use_scope": "research_authorized_as_declared",
@@ -142,11 +142,18 @@ class DeltaCorpus:
             "january_01_articles": january_one,
             "author_links": sum(len(row.authors) for row in self._articles.values()),
             "descriptor_links": descriptor_links,
-            "descriptor_origin": "author_keywords_not_fitted_topics",
+            "descriptor_origin": lineage.get(
+                "descriptor_origin", "author_keywords_not_fitted_topics"
+            ),
             "date_precision": "unverified",
             "coverage": "unverified_snapshot",
             "historical_availability": "unknown",
         }
+
+        if "author_catalog_available" in lineage:
+            self._origin["author_catalog_available"] = lineage[
+                "author_catalog_available"
+            ]
 
     def _document(self, position):
         return json.loads(self._documents[position].as_py())
