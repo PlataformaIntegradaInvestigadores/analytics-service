@@ -221,3 +221,100 @@ def test_research_requires_protocol():
     with pytest.raises(AnalyticsError) as e:
         fit_nmf([], [], workset_id="f" * 64, purpose="research")
     assert e.value.code == "invalid_research_protocol"
+
+
+def test_short_window_protocol_is_opt_in():
+    short = config() | {
+        "start_year": 2019,
+        "topic_fit_end": 2022,
+        "validation_end": 2023,
+        "test_end": 2024,
+    }
+    with pytest.raises(ValidationError):
+        StudyProtocol.model_validate(short)
+    with pytest.raises(ValidationError):
+        StudyProtocol.model_validate(short | {"min_topic_fit_years": 3})
+    accepted = StudyProtocol.model_validate(short | {"min_topic_fit_years": 4})
+    assert accepted.model_dump()["min_topic_fit_years"] == 4
+
+
+def test_default_window_keeps_previous_protocol_dump():
+    dumped = StudyProtocol.model_validate(config()).model_dump()
+    assert "min_topic_fit_years" not in dumped
+    assert StudyProtocol.model_validate(dumped).min_topic_fit_years == 9
+    assert StudyProtocol.model_validate(dumped | {"min_topic_fit_years": 9}) == (
+        StudyProtocol.model_validate(dumped)
+    )
+
+
+def test_short_window_study_runs_end_to_end(tmp_path):
+    corpus = tmp_path / "source.sqlite"
+    texts = [
+        "neural algorithms graph learning networks models",
+        "ecology species forest habitat biodiversity conservation",
+        "clinical patients hospital treatment diagnosis care",
+        "energy solar battery grid power storage",
+    ]
+    extra = ["alpha river", "beta urban", "gamma rural", "delta coast", "omega"]
+    # Catalogue-like shape: sparse first year, a thin year, six years in total.
+    per_year = {2019: 1, 2020: 4, 2021: 2, 2022: 5, 2023: 5, 2024: 4}
+    with sqlite3.connect(corpus) as db:
+        db.execute(
+            "CREATE TABLE articles(article_id TEXT,year TEXT,"
+            "publication_date TEXT,document TEXT)"
+        )
+        total = 0
+        for year, copies in per_year.items():
+            # Alphabetic year tag: digits are not tokens, duplicates are dropped.
+            tag = "y" + "".join(chr(97 + int(d)) for d in str(year))
+            for copy in range(copies):
+                for index, text in enumerate(texts):
+                    doc = {
+                        "document_id": f"short-{year}-{copy}-{index}",
+                        # Varying alphabetic words keep the factorization inexact.
+                        "title": f"{text} {extra[(copy + index + year) % 5]} {tag}",
+                        "abstract": text + " evidence study measurement",
+                        "publication_date": f"{year}-0{copy + 1}-01",
+                    }
+                    db.execute(
+                        "INSERT INTO articles VALUES (?,?,?,?)",
+                        (
+                            doc["document_id"],
+                            str(year),
+                            doc["publication_date"],
+                            json.dumps(doc),
+                        ),
+                    )
+                    total += 1
+        db.execute("CREATE TABLE manifest(payload TEXT)")
+        db.execute(
+            "INSERT INTO manifest VALUES (?)",
+            (
+                json.dumps(
+                    {
+                        "use_scope": "research_authorized_as_declared",
+                        "source_version": "e" * 64,
+                        "articles": total,
+                    }
+                ),
+            ),
+        )
+    protocol = config() | {
+        "start_year": 2019,
+        "topic_fit_end": 2022,
+        "validation_end": 2023,
+        "test_end": 2024,
+        "min_topic_fit_years": 4,
+        # Pooled ridge needs four rows before the first validation year:
+        # one observed year (2022) times at least four topics.
+        "topic_candidates": [4],
+    }
+    result = run_study(corpus, tmp_path / "study", protocol)
+    report = read_study(tmp_path / "study" / "study.sqlite")
+    prediction = report["prediction"]
+    assert {r["year"] for r in prediction["validation_records"]} == {2023}
+    assert {r["year"] for r in prediction["test_records"]} == {2024}
+    assert {r["year"] for r in prediction["forecasts"]} == {2025}
+    assert result["validation"]["ridge"]["n"] == len(report["series"])
+    comparison = forecast_comparison(report["series"], report["protocol"], prediction)
+    assert comparison["last_observed_year"] == 2024
