@@ -310,3 +310,54 @@ def test_sql_layer_preserves_empty_schema_and_integer_rows(tmp_path):
     assert result["tables"]["silver_empty"]["rows"] == 0
     assert archive.read_table(result, "silver_empty") == []
     assert archive.verify()["status"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "status,principal,kind,expected",
+    [
+        (204, "AnyAccount42", "access", 200),
+        (204, "AnyAccount42", "refresh", 503),
+        (401, "", "", 401),
+    ],
+)
+def test_authenticated_policy_admits_any_validated_account(
+    tmp_path, monkeypatch, status, principal, kind, expected
+):
+    original = httpx.Client
+
+    def handle(request):
+        return httpx.Response(
+            status,
+            headers={
+                "X-Authenticated-User-Id": principal,
+                "X-Authenticated-Token-Type": kind,
+            },
+        )
+
+    monkeypatch.setattr(
+        "app.api.access.httpx.Client",
+        lambda **kw: original(transport=httpx.MockTransport(handle), **kw),
+    )
+    archive = LayerStore(tmp_path / "store", create=True)
+    archive.publish(table(), {}, {})
+    settings = configured(
+        lake_directory=archive.root, identity_access_policy="authenticated"
+    )
+    settings.identity_allowed_users = []
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/v1/lineage/current").status_code == 401
+        response = client.get(
+            "/api/v1/lineage/current",
+            headers={"Authorization": "Bearer " + "x" * 30},
+        )
+        assert response.status_code == expected
+        assert (
+            client.post(
+                "/api/v1/corpus/preparation/preview",
+                json={},
+                headers={"Authorization": "Bearer " + "x" * 30},
+            ).status_code
+            == 403
+        )
+    with pytest.raises(ValidationError):
+        Settings(identity_access_policy="everyone")

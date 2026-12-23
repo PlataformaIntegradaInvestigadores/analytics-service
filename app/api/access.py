@@ -21,7 +21,8 @@ def analytics_read_access(request: Request, _credentials=bearer_dependency) -> N
                 "message": "Centinela identity is not configured",
             },
         )
-    if not settings.identity_allowed_users:
+    allow_any_account = settings.identity_access_policy == "authenticated"
+    if not allow_any_account and not settings.identity_allowed_users:
         raise HTTPException(
             503,
             detail={
@@ -88,7 +89,7 @@ def analytics_read_access(request: Request, _credentials=bearer_dependency) -> N
                 "message": "Invalid identity validation response",
             },
         )
-    if principal not in settings.identity_allowed_users:
+    if not allow_any_account and principal not in settings.identity_allowed_users:
         raise HTTPException(
             403,
             detail={
