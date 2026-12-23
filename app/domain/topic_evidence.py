@@ -19,6 +19,7 @@ def topic_comparison(rows, active_model):
         coherence = validation["mean_npmi"]
         diversity = validation["term_diversity"]
         coverage = validation["coverage"]
+        common_coherence = validation.get("common_reference_npmi")
         if (
             name in seen
             or count <= 0
@@ -26,6 +27,7 @@ def topic_comparison(rows, active_model):
             or not 0 <= assigned <= count
             or sum(validation["topic_sizes"]) != assigned
             or not -1 <= coherence <= 1
+            or (common_coherence is not None and not -1 <= common_coherence <= 1)
             or not 0 <= diversity <= 1
             or not math.isclose(coverage, assigned / count)
         ):
@@ -40,6 +42,11 @@ def topic_comparison(rows, active_model):
                 "model_id": row["model_id"],
                 "topics": len(validation["topic_sizes"]),
                 "npmi": coherence,
+                **(
+                    {"common_npmi": common_coherence}
+                    if common_coherence is not None
+                    else {}
+                ),
                 "diversity": diversity,
                 "coverage": coverage,
                 "documents": count,

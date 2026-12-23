@@ -4,7 +4,23 @@ import json
 import math
 from collections import Counter
 
+from app.application.topic_terms import topic_term_weights
 from app.domain.common import AnalyticsError, fingerprint
+
+
+def frozen_study(archive, release):
+    study = json.loads(archive.read_blob(release, "study_results"))
+    digest = study.pop("report_sha256", None)
+    if fingerprint(study) != digest:
+        raise AnalyticsError("study_integrity", "Study fingerprint differs")
+    return study
+
+
+def frozen_model(archive, release, model_id):
+    model = archive.read_topic_model(release, model_id)
+    if fingerprint(model) != model_id or model["format"] != "nmf-json-v1":
+        raise AnalyticsError("map_model_integrity", "Expected verified NMF model")
+    return model
 
 
 def frozen_map(archive, release, start=None, end=None, threshold=0.2):
@@ -12,20 +28,16 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         raise AnalyticsError("invalid_year_range", "Start year exceeds end year")
     if not math.isfinite(threshold) or not 0 <= threshold <= 1:
         raise AnalyticsError("invalid_similarity", "Threshold must be in [0,1]")
-    study = json.loads(archive.read_blob(release, "study_results"))
-    digest = study.pop("report_sha256", None)
-    if fingerprint(study) != digest:
-        raise AnalyticsError("study_integrity", "Study fingerprint differs")
+    study = frozen_study(archive, release)
     model_id = study["topic_model_id"]
-    model = archive.read_topic_model(release, model_id)
-    if fingerprint(model) != model_id or model["format"] != "nmf-json-v1":
-        raise AnalyticsError("map_model_integrity", "Expected verified NMF model")
+    model = frozen_model(archive, release, model_id)
     documents = archive.read_table(release, "silver_prepared_documents")
     assignments = archive.read_table(release, "silver_topic_assignments")
     index = {d["document_id"]: d for d in documents}
     assigned = {a["document_id"]: a for a in assignments}
     if (
         len(index) != len(documents)
+        or len({d["article_id"] for d in documents}) != len(documents)
         or len(assigned) != len(assignments)
         or set(index) != set(assigned)
     ):
@@ -61,7 +73,16 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         if (start is None or document["year"] >= start) and (
             end is None or document["year"] <= end
         ):
-            selected.append({**document, "topic_id": topic})
+            total_weight = math.fsum(weights)
+            selected.append(
+                {
+                    **document,
+                    "topic_id": topic,
+                    "assignment_share": (
+                        max(weights) / total_weight if total_weight else 0
+                    ),
+                }
+            )
             counts[topic] += 1
     for point in archive.read_table(release, "gold_annual_series"):
         if point["count"] != all_counts[(point["year"], point["topic_id"])]:
@@ -73,6 +94,12 @@ def frozen_map(archive, release, start=None, end=None, threshold=0.2):
         {
             "topic_id": t["topic_id"],
             "terms": t["terms"],
+            "search_terms": (
+                list(topic_term_weights(model, t))
+                if "vocabulary" in model
+                else t["terms"]
+            ),
+            **{key: t[key] for key in ("label", "scope") if key in t},
             "count": counts[t["topic_id"]],
             "share": counts[t["topic_id"]] / denominator if denominator else 0,
         }

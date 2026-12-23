@@ -3,7 +3,7 @@
 import math
 from collections import defaultdict
 
-from app.domain.annual_prediction import annual_rows, metrics
+from app.domain.annual_prediction import annual_rows, metrics, recent_count_forecasts
 from app.domain.common import AnalyticsError, fingerprint
 
 
@@ -125,13 +125,10 @@ def predict_candidate(model, row):
             "invalid_forecast_model", "Verified prior-year model required"
         )
     config = model["config"]
-    past = [math.expm1(x) for x in row["features"][:3]]
     if config["kind"] == "last_value":
         value = row["last_value"]
-    elif config["kind"] == "mean3":
-        value = sum(past) / 3
-    elif config["kind"] == "drift3":
-        value = past[0] + (past[0] - past[2]) / 2
+    elif config["kind"] in ("mean3", "drift3"):
+        value = recent_count_forecasts(row)[config["kind"]]
     else:
         value = model["intercept"] + math.fsum(
             c * x

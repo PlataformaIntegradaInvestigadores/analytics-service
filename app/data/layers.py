@@ -262,15 +262,17 @@ class LayerStore:
             raise AnalyticsError("map_model_missing", "Frozen study model is missing")
         return json.loads(row[0])
 
-    def arrow_table(self, release, name):
+    def arrow_table(self, release, name, *, columns=None):
         import pyarrow.parquet as pq
 
         spec = release["tables"].get(name)
         if spec and spec["extension"] == ".delta":
             from app.data.delta_layers import read_snapshot
 
-            return read_snapshot(self.root / "tables" / name, spec)
-        return pq.read_table(self.object_path(release, name, table=True))
+            return read_snapshot(self.root / "tables" / name, spec, columns=columns)
+        return pq.read_table(
+            self.object_path(release, name, table=True), columns=columns
+        )
 
     def read_table(self, release, name):
         return self.arrow_table(release, name).to_pylist()

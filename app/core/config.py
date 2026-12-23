@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     identity_allowed_users: list[str] = Field(default_factory=list)
     identity_timeout_seconds: float = Field(default=3.0, ge=0.1, le=10)
     corpus_database: Path | None = None
+    corpus_read_backend: Literal["delta", "sqlite"] | None = None
     workset_database: Path | None = None
     workset_directory: Path | None = None
     max_request_bytes: int = Field(
