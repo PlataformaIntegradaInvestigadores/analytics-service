@@ -234,7 +234,7 @@ def test_publish_and_query_preserves_historical_release(lexical_run, tmp_path):
                     (lambda d: (-d["assignment_share"], d["article_id"]))
                     if ordering == "affinity"
                     else (
-                        lambda d: (
+                        lambda d, ordering=ordering: (
                             (-d["year"] if ordering == "year_desc" else d["year"]),
                             d["article_id"],
                         )
