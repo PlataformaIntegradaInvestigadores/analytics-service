@@ -15,6 +15,8 @@ Integrar los PR revisados en el orden acordado por Danny. Usar una imagen del ta
 
 Preparar un directorio privado de configuración con `plan.pdf` (FAA vigente) y `protocol.json` (protocolo temporal explícito). El proceso no cambia por sí solo los años ni inventa registros para completar años ausentes. Seleccionar el protocolo de la publicación actual y dejar registrado el número de temas y la finalidad de la ejecución. Nuevos datos no justifican reutilizar etiquetas semánticas de otro modelo.
 
+La ventana de ajuste de temas exige nueve años por defecto (diseño 2000–2015). El catálogo de la plataforma cubre 2019–2024, así que su protocolo debe declarar `min_topic_fit_years` (mínimo 4: tres rezagos anuales y un objetivo observado). Ejemplo de cortes: `start_year` 2019, `topic_fit_end` 2022, `validation_end` 2023, `test_end` 2024 y `min_topic_fit_years` 4. Con un único año de validación, el Ridge conjunto necesita al menos cuatro temas con documentos asignados. Todos los años del intervalo deben tener documentos preparados; un año vacío detiene la ejecución (`unobserved_year`). Con el valor por defecto el protocolo serializado no cambia, por lo que las ejecuciones anteriores conservan sus huellas.
+
 Completar `catalog-job.env.example` con los nombres reales del servidor. El directorio persistente debe ser escribible por UID/GID 1000. El directorio de configuración se monta de solo lectura. No introducir credenciales en los archivos del repositorio.
 
 ## Ejecución del trabajo

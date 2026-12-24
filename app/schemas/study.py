@@ -1,6 +1,6 @@
 """Prespecified publication-year reconstruction protocol."""
 
-from pydantic import Field, model_validator
+from pydantic import Field, model_serializer, model_validator
 
 from app.schemas.analytics import Contract
 
@@ -10,6 +10,10 @@ class StudyProtocol(Contract):
     topic_fit_end: int = Field(default=2015, ge=1900, le=2100, strict=True)
     validation_end: int = Field(default=2018, ge=1900, le=2100, strict=True)
     test_end: int = Field(default=2021, ge=1900, le=2100, strict=True)
+    # Topic-fit window length. Nine years keeps the original 2000-2015 design;
+    # shorter catalogues (e.g. 2019-2024) may declare fewer. Four is the floor:
+    # three annual lags plus one observed target inside the fit window.
+    min_topic_fit_years: int = Field(default=9, ge=4, le=50, strict=True)
     topic_candidates: list[int] = Field(
         default_factory=lambda: [6, 8, 10], min_length=1, max_length=5
     )
@@ -25,7 +29,7 @@ class StudyProtocol(Contract):
     @model_validator(mode="after")
     def chronological(self):
         if not (
-            self.start_year + 8
+            self.start_year + self.min_topic_fit_years - 1
             <= self.topic_fit_end
             < self.validation_end
             < self.test_end
@@ -42,3 +46,12 @@ class StudyProtocol(Contract):
         ):
             raise ValueError("Unique bounded candidate parameters required")
         return self
+
+    @model_serializer(mode="wrap")
+    def _keep_default_identity(self, handler):
+        # Omit the default so protocols written before this field keep the same
+        # dump, and therefore the same run fingerprints, as before.
+        data = handler(self)
+        if data.get("min_topic_fit_years") == 9:
+            del data["min_topic_fit_years"]
+        return data
