@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [develop, main]
   workflow_dispatch:
+    inputs:
+      catalog_action:
+        description: Analytics catalogue operation (none runs normal CI)
+        type: choice
+        default: none
+        options: [none, preflight, install-config, start, status, verify, activate, rollback]
+      catalog_run_id:
+        description: Unique lowercase catalogue run ID
+        type: string
+        default: platform-actions-first-load
 
 permissions:
   contents: read
@@ -16,6 +26,7 @@ jobs:
     uses: PlataformaIntegradaInvestigadores/.github/.github/workflows/branch-name.yml@main
 
   lint:
+    if: github.event_name != 'workflow_dispatch' || inputs.catalog_action == 'none' || inputs.catalog_action == ''
     name: Lint (ruff + black)
     runs-on: ubuntu-latest
     steps:
@@ -33,6 +44,7 @@ jobs:
         run: python -m black --check .
 
   unit-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.catalog_action == 'none' || inputs.catalog_action == ''
     name: Tests unitarios
     runs-on: ubuntu-latest
     needs: lint
@@ -65,6 +77,7 @@ jobs:
             coverage-unitarios.dat
 
   integration-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.catalog_action == 'none' || inputs.catalog_action == ''
     name: Tests de integración
     runs-on: ubuntu-latest
     needs: lint
@@ -103,6 +116,7 @@ jobs:
             coverage-integracion.dat
 
   coverage:
+    if: github.event_name != 'workflow_dispatch' || inputs.catalog_action == 'none' || inputs.catalog_action == ''
     name: Cobertura (mínimo 90 %)
     runs-on: ubuntu-latest
     needs: [unit-tests, integration-tests]
@@ -135,6 +149,7 @@ jobs:
           path: coverage.xml
 
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.catalog_action == 'none' || inputs.catalog_action == ''
     name: Build imagen Docker
     runs-on: ubuntu-latest
     needs: lint
@@ -155,7 +170,10 @@ jobs:
     name: Deploy a servidor staging
     runs-on: [self-hosted, staging]
     needs: [coverage, build]
-    if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' && (inputs.catalog_action == 'none' || inputs.catalog_action == '')
+    concurrency:
+      group: analytics-staging-operation
+      cancel-in-progress: false
     steps:
       - name: Actualizar código
         run: |
@@ -186,3 +204,34 @@ jobs:
             docker compose up -d --build --remove-orphans
             exit 1
           fi
+
+  catalog-operation:
+    name: Manual analytics catalogue operation
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.catalog_action != 'none' && inputs.catalog_action != ''
+    runs-on: [self-hosted, staging]
+    timeout-minutes: 15
+    concurrency:
+      group: analytics-staging-operation
+      cancel-in-progress: false
+    env:
+      CATALOG_ACTION: ${{ inputs.catalog_action }}
+      CATALOG_RUN_ID: ${{ inputs.catalog_run_id }}
+      ANALYTICS_FAA_PART_COUNT: ${{ secrets.ANALYTICS_FAA_PART_COUNT }}
+      ANALYTICS_FAA_PART_01: ${{ secrets.ANALYTICS_FAA_PART_01 }}
+      ANALYTICS_FAA_PART_02: ${{ secrets.ANALYTICS_FAA_PART_02 }}
+      ANALYTICS_FAA_PART_03: ${{ secrets.ANALYTICS_FAA_PART_03 }}
+      ANALYTICS_FAA_PART_04: ${{ secrets.ANALYTICS_FAA_PART_04 }}
+      ANALYTICS_FAA_PART_05: ${{ secrets.ANALYTICS_FAA_PART_05 }}
+      ANALYTICS_FAA_PART_06: ${{ secrets.ANALYTICS_FAA_PART_06 }}
+      ANALYTICS_FAA_PART_07: ${{ secrets.ANALYTICS_FAA_PART_07 }}
+      ANALYTICS_FAA_PART_08: ${{ secrets.ANALYTICS_FAA_PART_08 }}
+      ANALYTICS_FAA_PART_09: ${{ secrets.ANALYTICS_FAA_PART_09 }}
+    steps:
+      - name: Require the deployed reviewed revision
+        working-directory: /opt/centinela/analytics-service
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f tools/staging_catalog_actions.py
+      - name: Execute the restricted analytics operation
+        working-directory: /opt/centinela/analytics-service
+        run: python3 tools/staging_catalog_actions.py
