@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path("/opt/centinela/analytics-service")
@@ -40,7 +40,9 @@ def identifier(value):
 
 def contained(root, name):
     path = root / name
-    if not path.resolve().is_relative_to(root.resolve()):
+    if os.path.commonpath([str(path.resolve()), str(root.resolve())]) != str(
+        root.resolve()
+    ):
         raise ValueError("Path leaves analytics storage")
     return path
 
@@ -115,7 +117,7 @@ def install():
     if len(plan) > 2_000_000 or hashlib.sha256(plan).hexdigest() != reference["sha256"]:
         raise ValueError("FAA does not match the reviewed reference")
     protocol = (REPO / "configs" / "protocol.staging-2019-2024.json").read_bytes()
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     for name, content in (("plan.pdf", plan), ("protocol.json", protocol)):
         path = contained(CONFIG, name)
         if path.exists():
@@ -146,8 +148,48 @@ def preflight():
                 "Authorized analytics directories must exist without symlinks"
             )
     _, service, image_id = config()
+    reference = json.loads((REPO / "configs" / "plan-reference.json").read_text())
+    plan = CONFIG / "plan.pdf"
+    protocol = CONFIG / "protocol.json"
+    plan_matches = (
+        plan.is_file()
+        and hashlib.sha256(plan.read_bytes()).hexdigest() == reference["sha256"]
+    )
+    try:
+        protocol_matches = json.loads(protocol.read_text()) == json.loads(
+            (REPO / "configs" / "protocol.staging-2019-2024.json").read_text()
+        )
+    except (OSError, ValueError):
+        protocol_matches = False
+    probe = json.loads(
+        run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--entrypoint",
+                "python",
+                "-v",
+                str(CONFIG) + ":/config:ro",
+                "-v",
+                str(DATA) + ":/data",
+                image_id,
+                "-c",
+                "import os,json; print(json.dumps({"
+                '"write":os.access("/data",os.W_OK),'
+                '"read":all(os.access("/config/"+f,os.R_OK) '
+                'for f in ("plan.pdf","protocol.json"))}))',
+            ]
+        )
+    )
     return {
         "status": "checked",
+        "plan_matches": plan_matches,
+        "protocol_matches": protocol_matches,
+        "worker_write_access": probe["write"],
+        "worker_read_access": probe["read"],
         "free_bytes": shutil.disk_usage(DATA).free,
         "config_writable": os.access(CONFIG, os.W_OK),
         "data_writable": os.access(DATA, os.W_OK),
@@ -172,6 +214,16 @@ def start(run_id):
     check = preflight()
     if not check["plan_present"] or not check["protocol_present"]:
         raise ValueError("Run install-config before starting the job")
+    if not all(
+        check.get(key)
+        for key in (
+            "plan_matches",
+            "protocol_matches",
+            "worker_write_access",
+            "worker_read_access",
+        )
+    ):
+        raise ValueError("Configuration identity or worker permissions need correction")
     if check["free_bytes"] < 512 * 1024 * 1024:
         raise ValueError("Less than the operational reserve of 512 MiB is free")
     if contained(DATA / "runs", run_id).exists() or state_path(run_id).exists():
@@ -307,7 +359,7 @@ def activate(run_id):
     report = verify(run_id)
     path = REPO / ".env"
     original = path.read_bytes()
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     backup = REPO / (".env.bak-" + stamp)
     shutil.copy2(path, backup)
     data = load_state(run_id)

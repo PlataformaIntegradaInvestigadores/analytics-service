@@ -121,6 +121,10 @@ def test_start_status_verify_and_activate_use_only_analytics_resources(
         "preflight",
         lambda: {
             "plan_present": True,
+            "plan_matches": True,
+            "protocol_matches": True,
+            "worker_write_access": True,
+            "worker_read_access": True,
             "protocol_present": True,
             "free_bytes": 10**9,
             "image_id": "sha256:" + "a" * 64,
@@ -168,3 +172,32 @@ def test_dispatch_is_develop_only_and_never_prints_secrets():
     assert 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"' in text
     assert "run: python3 tools/staging_catalog_actions.py" in text
     assert "echo $ANALYTICS_FAA" not in text
+
+
+def test_preflight_checks_exact_config_and_worker_permissions(environment, monkeypatch):
+    content = b"Plan fixture"
+    (ops.CONFIG / "plan.pdf").write_bytes(content)
+    (ops.CONFIG / "protocol.json").write_text('{"start_year":2019}')
+    (ops.REPO / "configs" / "plan-reference.json").write_text(
+        json.dumps({"sha256": hashlib.sha256(content).hexdigest()})
+    )
+    (ops.REPO / "configs" / "protocol.staging-2019-2024.json").write_text(
+        '{"start_year":2019}'
+    )
+    monkeypatch.setattr(
+        ops,
+        "config",
+        lambda: (
+            {},
+            {"image": "analytics-catalog-worker:reviewed"},
+            "sha256:" + "a" * 64,
+        ),
+    )
+    monkeypatch.setattr(
+        ops, "run", lambda args, **kwargs: json.dumps({"read": True, "write": True})
+    )
+    result = ops.preflight()
+    assert result["plan_matches"] and result["protocol_matches"]
+    assert result["worker_read_access"] and result["worker_write_access"]
+    (ops.CONFIG / "protocol.json").write_text("{}")
+    assert not ops.preflight()["protocol_matches"]

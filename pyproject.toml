@@ -21,3 +21,7 @@ source = ["app"]
 [tool.coverage.report]
 fail_under = 90
 show_missing = true
+
+# The staging host helper uses only stdlib and supports older host Python.
+[tool.ruff.per-file-target-version]
+"tools/staging_catalog_actions.py" = "py38"
