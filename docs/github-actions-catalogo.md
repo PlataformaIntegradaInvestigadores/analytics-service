@@ -39,8 +39,12 @@ Las siguientes operaciones cambian catalog_action y conservan run_id. El token u
 
 ## Archivos y permisos necesarios
 
-El runner necesita python3, git y Docker, además de lectura de la versión desplegada y escritura en analytics-config, analytics-data y el .env de analytics-service. Esos permisos no se deducen del acceso SSH concedido a Jairo; el runner puede usar otra cuenta. La imagen analytics-catalog-worker indicada en catalog-job.env debe existir localmente y tener acceso al volumen previsto. El job existente debe poder leer plan.pdf/protocol.json y escribir datos con los permisos que requiere el servicio lector. La tarea no cambia usuarios ni permisos de directorios compartidos.
+El runner necesita Python 3.8 o posterior, git y Docker, además de lectura de la versión desplegada y escritura en analytics-config, analytics-data y el .env de analytics-service. Esos permisos no se deducen del acceso SSH concedido a Jairo; el runner puede usar otra cuenta. La imagen analytics-catalog-worker indicada en catalog-job.env debe existir localmente y tener acceso al volumen previsto. El job existente debe poder leer plan.pdf/protocol.json y escribir datos con los permisos que requiere el servicio lector. La tarea no cambia usuarios ni permisos de directorios compartidos.
 
 ## Evidencia y privacidad
 
 Actions muestra solo resúmenes de estado e integridad. No se suben .env, secretos, documentos del corpus ni FAA a artifacts. completion.json y verification.json permanecen en el volumen institucional. No se envían correos automáticamente. Carga final, revisión de temas, acceso web y sesiones con usuarios siguen pendientes hasta comprobar la ejecución institucional.
+
+## Verificaciones realizadas
+
+La API acept� un workflow_dispatch con los nuevos inputs en la rama de trabajo (HTTP 204). La condici�n develop impide operaciones institucionales desde esa rama. Los secretos cifrados del FAA quedaron provisionados y se a�adieron doce pruebas locales del operador. Este resultado no comprueba a�n permisos de archivos ni acceso Docker del runner en el servidor.

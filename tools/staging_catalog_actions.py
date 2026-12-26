@@ -63,7 +63,7 @@ def atomic(path, content, mode=0o644):
 
 
 def config():
-    path = CONFIG / "catalog-job.env"
+    path = contained(CONFIG, "catalog-job.env")
     if not path.is_file():
         raise ValueError("Missing analytics-config/catalog-job.env")
     environment = dict(os.environ)
@@ -124,7 +124,7 @@ def install():
             shutil.copy2(path, CONFIG / f"{name}.bak-{stamp}")
         atomic(path, content)
     # Change only the declared placeholder, keeping all network and image values.
-    path = CONFIG / "catalog-job.env"
+    path = contained(CONFIG, "catalog-job.env")
     text = path.read_text()
     placeholder = "CATALOG_APPROVAL_REFERENCE=PENDIENTE_REFERENCIA_JAIRO"
     if placeholder in text:
@@ -149,8 +149,8 @@ def preflight():
             )
     _, service, image_id = config()
     reference = json.loads((REPO / "configs" / "plan-reference.json").read_text())
-    plan = CONFIG / "plan.pdf"
-    protocol = CONFIG / "protocol.json"
+    plan = contained(CONFIG, "plan.pdf")
+    protocol = contained(CONFIG, "protocol.json")
     plan_matches = (
         plan.is_file()
         and hashlib.sha256(plan.read_bytes()).hexdigest() == reference["sha256"]
@@ -201,7 +201,7 @@ def preflight():
 
 
 def state_path(run_id):
-    folder = CONFIG / "actions-state"
+    folder = contained(CONFIG, "actions-state")
     folder.mkdir(exist_ok=True)
     return contained(folder, identifier(run_id) + ".json")
 
@@ -226,7 +226,7 @@ def start(run_id):
         raise ValueError("Configuration identity or worker permissions need correction")
     if check["free_bytes"] < 512 * 1024 * 1024:
         raise ValueError("Less than the operational reserve of 512 MiB is free")
-    if contained(DATA / "runs", run_id).exists() or state_path(run_id).exists():
+    if contained(DATA, "runs/" + run_id).exists() or state_path(run_id).exists():
         raise ValueError("Use a new run identifier; existing runs are preserved")
     for path in state_path(run_id).parent.glob("*.json"):
         prior = json.loads(path.read_text())
@@ -311,7 +311,7 @@ def verify(run_id):
     if report["status"] != "passed":
         raise ValueError("Publication verification failed")
     atomic(
-        contained(DATA / "runs", run_id + "/verification.json"),
+        contained(DATA, "runs/" + run_id + "/verification.json"),
         json.dumps(report).encode(),
     )
     return report
@@ -357,7 +357,7 @@ def recreate():
 
 def activate(run_id):
     report = verify(run_id)
-    path = REPO / ".env"
+    path = contained(REPO, ".env")
     original = path.read_bytes()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     backup = REPO / (".env.bak-" + stamp)
@@ -393,7 +393,7 @@ def rollback(run_id):
     if not re.fullmatch(r"\.env\.bak-[0-9]{8}-[0-9]{6}", name):
         raise ValueError("Invalid backup name")
     backup = contained(REPO, name)
-    path = REPO / ".env"
+    path = contained(REPO, ".env")
     atomic(path, backup.read_bytes(), stat.S_IMODE(backup.stat().st_mode))
     recreate()
     return {"status": "previous_configuration_restored"}
