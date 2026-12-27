@@ -15,6 +15,10 @@ def verify(root):
     archive = LayerStore(root)
     release = archive.release()
     result = archive.verify(release["release_id"])
+    accepted = release["tables"]["silver_articles"]["rows"]
+    rejected = release["tables"].get("silver_catalog_rejections", {}).get("rows", 0)
+    received = release["lineage"].get("catalog_received", accepted)
+    assert accepted + rejected == received
     with TestClient(
         create_app(Settings(lake_directory=root, corpus_read_backend="delta"))
     ) as client:
@@ -43,6 +47,8 @@ def verify(root):
         "release_id": result["release_id"],
         "catalog_release_id": release["lineage"]["catalog_release_id"],
         "source_articles": release["tables"]["silver_articles"]["rows"],
+        "catalog_received": received,
+        "catalog_rejected": rejected,
         "prepared_documents": graph["denominator"],
         "topics": len(graph["nodes"]),
         "scope": "offline publication and API contracts; staging login not checked",

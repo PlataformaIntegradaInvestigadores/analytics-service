@@ -188,7 +188,7 @@ jobs:
       - name: Reconstruir contenedor
         run: |
           cd /opt/centinela/analytics-service
-          docker compose up -d --build --remove-orphans
+          docker compose up -d --build --no-deps analytics-service
 
       - name: Health check
         run: |
@@ -205,7 +205,7 @@ jobs:
           if [ "$HEALTHY" = "false" ]; then
             echo "Health check fallido — rollback"
             cd /opt/centinela/analytics-service && git reset --hard HEAD~1
-            docker compose up -d --build --remove-orphans
+            docker compose up -d --build --no-deps analytics-service
             exit 1
           fi
 

@@ -20,11 +20,25 @@ CONFIG = Path("/opt/centinela/analytics-config")
 DATA = Path("/opt/centinela/analytics-data")
 
 
+class MissingContainer(RuntimeError):
+    """A registered container was removed; this is not a successful job."""
+
+
 def run(args, *, env=None):
     result = subprocess.run(
         args, cwd=REPO, env=env, capture_output=True, text=True, check=False
     )
     if result.returncode:
+        if (
+            len(args) == 3
+            and args[:2] == ["docker", "inspect"]
+            and re.fullmatch(r"[a-f0-9]{64}", args[2])
+            and (
+                "No such object" in result.stderr
+                or "No such container" in result.stderr
+            )
+        ):
+            raise MissingContainer("Registered analytics container is missing")
         raise RuntimeError(
             f"Operation failed: {args[0]} (exit {result.returncode}); "
             + json.dumps(summarize_logs(result.stdout + "\n" + result.stderr))
@@ -297,7 +311,10 @@ def ensure_idle():
     for path in state_path("inventory").parent.glob("*.json"):
         prior = json.loads(path.read_text())
         if prior.get("container"):
-            metadata = json.loads(run(["docker", "inspect", prior["container"]]))[0]
+            try:
+                metadata = json.loads(run(["docker", "inspect", prior["container"]]))[0]
+            except MissingContainer:
+                continue
             if metadata["State"]["Running"]:
                 raise ValueError("Another analytics catalogue job is still running")
 
@@ -328,6 +345,8 @@ def start(run_id):
         [
             "docker",
             "compose",
+            "--project-name",
+            "analytics-catalog-jobs",
             "--env-file",
             str(CONFIG / "catalog-job.env"),
             "-f",
@@ -452,7 +471,24 @@ def failure_diagnostic(container, run_id, state):
 
 def status(run_id):
     data = load_state(run_id)
-    result = json.loads(run(["docker", "inspect", data["container"]]))[0]["State"]
+    try:
+        result = json.loads(run(["docker", "inspect", data["container"]]))[0]["State"]
+    except MissingContainer:
+        previous = data.get("last_observed", {})
+        return {
+            "run_id": run_id,
+            "container_present": False,
+            "running": False,
+            "exit_code": previous.get("exit_code"),
+            "completion_present": contained(
+                DATA, "runs/" + run_id + "/completion.json"
+            ).is_file(),
+            "failure_diagnostic": {
+                "failure_code": "container_missing",
+                "logs_available": False,
+            },
+            "previous_observation": previous,
+        }
     report = {
         "run_id": run_id,
         "running": result["Running"],
@@ -465,6 +501,9 @@ def status(run_id):
         report["failure_diagnostic"] = failure_diagnostic(
             data["container"], run_id, result
         )
+    if not result["Running"]:
+        data["last_observed"] = report
+        atomic(state_path(run_id), json.dumps(data).encode())
     return report
 
 
@@ -512,10 +551,11 @@ def retry(run_id, previous):
     if run_id == previous:
         raise ValueError("Retry requires a new run identifier")
     old = status(previous)
-    if old["running"] or old["exit_code"] == 0:
+    if old["running"] or old["exit_code"] == 0 or old.get("completion_present"):
         raise ValueError("Retry requires a stopped unsuccessful run")
     result = start(run_id)
     result["retry_of"] = previous
+    result["previous_exit_code"] = old["exit_code"]
     atomic(state_path(run_id), json.dumps(result).encode())
     return result
 

@@ -216,3 +216,64 @@ def test_catalog_audit_reports_quality_without_exporting_records(monkeypatch, cy
     assert report["status"] == ("audit_error" if cycle else "completed")
     assert report["count_matches"] is (not cycle)
     assert "PRIVATE" not in output[0]
+
+
+def test_missing_container_is_not_a_docker_permission_error(environment, monkeypatch):
+    monkeypatch.setattr(
+        ops.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=1, stdout="", stderr="Error: No such object: " + "a" * 64
+        ),
+    )
+    with pytest.raises(ops.MissingContainer):
+        ops.run(["docker", "inspect", "a" * 64])
+    monkeypatch.setattr(
+        ops.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=1, stdout="", stderr="Permission denied private daemon"
+        ),
+    )
+    with pytest.raises(RuntimeError) as error:
+        ops.run(["docker", "inspect", "a" * 64])
+    assert not isinstance(error.value, ops.MissingContainer)
+
+
+def test_removed_job_can_be_reported_and_retried_without_losing_files(
+    environment, monkeypatch
+):
+    ops.atomic(ops.state_path("lost"), json.dumps({"container": "a" * 64}).encode())
+    root = ops.DATA / "runs/lost"
+    root.mkdir(parents=True)
+    (root / "evidence.txt").write_text("preserved")
+
+    def missing(args, **kwargs):
+        raise ops.MissingContainer("missing")
+
+    monkeypatch.setattr(ops, "run", missing)
+    assert ops.status("lost")["exit_code"] is None
+    assert (
+        ops.status("lost")["failure_diagnostic"]["failure_code"] == "container_missing"
+    )
+    ops.ensure_idle()
+    monkeypatch.setattr(ops, "start", lambda rid: {"run_id": rid, "status": "started"})
+    result = ops.retry("recovery", "lost")
+    assert result["previous_exit_code"] is None
+    assert (root / "evidence.txt").read_text() == "preserved"
+    (root / "completion.json").write_text("{}")
+    with pytest.raises(ValueError, match="unsuccessful"):
+        ops.retry("other", "lost")
+
+
+def test_deploy_never_prunes_catalogue_jobs():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/ci.yml").read_text()
+    assert "--remove-orphans" not in workflow
+    assert (
+        workflow.count("docker compose up -d --build --no-deps analytics-service") == 2
+    )
+    source = (root / "tools/staging_catalog_actions.py").read_text()
+    assert '"analytics-catalog-jobs"' in source
