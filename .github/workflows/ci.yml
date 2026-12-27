@@ -11,7 +11,7 @@ on:
         description: Analytics catalogue operation (none runs normal CI)
         type: choice
         default: none
-        options: [none, preflight, install-config, start, status, verify, activate, rollback]
+        options: [none, preflight, install-config, prepare-worker, start, status, verify, activate, rollback]
       catalog_run_id:
         description: Unique lowercase catalogue run ID
         type: string

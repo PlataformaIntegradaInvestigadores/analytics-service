@@ -5,7 +5,9 @@ import gzip
 import hashlib
 import json
 import os
+from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,6 +102,7 @@ def test_configuration_rejects_other_services_and_external_mounts(
         )
 
     monkeypatch.setattr(ops, "run", run)
+    monkeypatch.setattr(ops, "worker_image_id", lambda *a, **kw: "sha256:" + "a" * 64)
     assert ops.config()[2] == "sha256:" + "a" * 64
     service["image"] = "identity-service:latest"
     with pytest.raises(ValueError, match="Only analytics"):
@@ -187,7 +190,7 @@ def test_preflight_checks_exact_config_and_worker_permissions(environment, monke
     monkeypatch.setattr(
         ops,
         "config",
-        lambda: (
+        lambda **kwargs: (
             {},
             {"image": "analytics-catalog-worker:reviewed"},
             "sha256:" + "a" * 64,
@@ -201,3 +204,132 @@ def test_preflight_checks_exact_config_and_worker_permissions(environment, monke
     assert result["worker_read_access"] and result["worker_write_access"]
     (ops.CONFIG / "protocol.json").write_text("{}")
     assert not ops.preflight()["protocol_matches"]
+    monkeypatch.setattr(
+        ops,
+        "config",
+        lambda **kwargs: ({}, {"image": "analytics-catalog-worker:missing"}, None),
+    )
+    monkeypatch.setattr(
+        ops,
+        "run",
+        lambda *args, **kwargs: pytest.fail("No probe can run without a worker image"),
+    )
+    missing = ops.preflight()
+    assert missing["image_present"] is False
+    assert missing["worker_read_access"] is None
+    assert missing["worker_write_access"] is None
+
+
+def test_worker_probe_distinguishes_missing_image_and_daemon_error(
+    environment, monkeypatch
+):
+    calls = []
+
+    def result(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(
+            returncode=1 if "inspect" in args else 0,
+            stdout="",
+            stderr="Private daemon details must not be logged",
+        )
+
+    monkeypatch.setattr(ops.subprocess, "run", result)
+    assert (
+        ops.worker_image_id("analytics-catalog-worker:missing", required=False) is None
+    )
+    with pytest.raises(ValueError, match="image is unavailable"):
+        ops.worker_image_id("analytics-catalog-worker:missing")
+    assert any("info" in cmd for cmd in calls)
+    monkeypatch.setattr(
+        ops.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="secret"),
+    )
+    with pytest.raises(RuntimeError, match="Docker daemon is unavailable"):
+        ops.worker_image_id("analytics-catalog-worker:missing", required=False)
+
+
+def test_worker_probe_validates_image_identity(environment, monkeypatch):
+    monkeypatch.setattr(
+        ops.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{"Id": "sha256:" + "a" * 64}]),
+        ),
+    )
+    assert (
+        ops.worker_image_id("analytics-catalog-worker:reviewed") == "sha256:" + "a" * 64
+    )
+    monkeypatch.setattr(
+        ops.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout='[{"Id":"invalid"}]'),
+    )
+    with pytest.raises(ValueError, match="identity"):
+        ops.worker_image_id("analytics-catalog-worker:reviewed")
+
+
+def test_prepare_worker_builds_only_reviewed_target_and_preserves_config(
+    environment, monkeypatch
+):
+    revision = "a" * 40
+    monkeypatch.setenv("GITHUB_SHA", revision)
+    monkeypatch.setattr(ops, "config", lambda **kw: ({}, {}, None))
+    monkeypatch.setattr(ops, "worker_image_id", lambda *a: "sha256:" + "b" * 64)
+    disk = namedtuple("DiskUsage", "total used free")
+    monkeypatch.setattr(ops.shutil, "disk_usage", lambda p: disk(10**10, 0, 10**10))
+    original = (ops.CONFIG / "catalog-job.env").read_bytes()
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return revision if args[0] == "git" else ""
+
+    monkeypatch.setattr(ops, "run", run)
+    assert ops.prepare_worker()["status"] == "worker_prepared"
+    command = calls[-1]
+    assert command[:5] == [
+        "docker",
+        "build",
+        "--pull=false",
+        "--target",
+        "catalog-worker",
+    ]
+    text = (ops.CONFIG / "catalog-job.env").read_text()
+    assert "CATALOG_NETWORK=centinela-net" in text
+    assert "CATALOG_WORKER_IMAGE=analytics-catalog-worker:" + revision[:12] in text
+    assert list(ops.CONFIG.glob("catalog-job.env.bak-*"))[0].read_bytes() == original
+
+
+def test_prepare_worker_refuses_wrong_revision_low_disk_and_failed_build(
+    environment, monkeypatch
+):
+    monkeypatch.setattr(ops, "config", lambda **kw: ({}, {}, None))
+    monkeypatch.setattr(ops, "run", lambda *a, **kw: "a" * 40)
+    monkeypatch.setenv("GITHUB_SHA", "b" * 40)
+    original = (ops.CONFIG / "catalog-job.env").read_bytes()
+    with pytest.raises(ValueError, match="Actions revision"):
+        ops.prepare_worker()
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    disk = namedtuple("DiskUsage", "total used free")
+    monkeypatch.setattr(ops.shutil, "disk_usage", lambda p: disk(10**10, 0, 1024))
+    with pytest.raises(ValueError, match="2 GiB"):
+        ops.prepare_worker()
+    monkeypatch.setattr(ops.shutil, "disk_usage", lambda p: disk(10**10, 0, 10**10))
+
+    def fail_build(args, **kwargs):
+        if args[0] == "git":
+            return "a" * 40
+        raise RuntimeError("Build failed")
+
+    monkeypatch.setattr(ops, "run", fail_build)
+    with pytest.raises(RuntimeError, match="Build failed"):
+        ops.prepare_worker()
+    assert (ops.CONFIG / "catalog-job.env").read_bytes() == original
+    monkeypatch.setattr(
+        ops,
+        "config",
+        lambda **kw: ({}, {"image": "analytics-catalog-worker:old"}, "id"),
+    )
+    assert ops.prepare_worker()["status"] == "worker_already_available"
