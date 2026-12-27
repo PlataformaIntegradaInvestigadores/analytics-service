@@ -27,7 +27,7 @@ def run(args, *, env=None):
     if result.returncode:
         raise RuntimeError(
             f"Operation failed: {args[0]} (exit {result.returncode}); "
-            "configuration contents omitted"
+            + json.dumps(summarize_logs(result.stdout + "\n" + result.stderr))
         )
     return result.stdout.strip()
 
@@ -128,14 +128,18 @@ def config(*, require_image=True):
     approval = command[command.index("--approval-reference") + 1]
     if not approval.strip() or "PENDIENTE" in approval or "REPLACE" in approval:
         raise ValueError("Replace the pending authorization reference")
+    service["analytics_network"] = (
+        payload.get("networks", {}).get("platform", {}).get("name")
+    )
     return environment, service, worker_image_id(image, required=require_image)
 
 
-def prepare_worker():
+def prepare_worker(refresh=False):
     """Build only the catalogue target at the deployed reviewed revision."""
     _, service, current = config(require_image=False)
-    if current:
+    if current and not refresh:
         return {"status": "worker_already_available", "image": service["image"]}
+    ensure_idle()
     revision = run(["git", "rev-parse", "HEAD"])
     if not re.fullmatch(r"[a-f0-9]{40}", revision) or revision != os.environ.get(
         "GITHUB_SHA"
@@ -289,7 +293,17 @@ def load_state(run_id):
     return json.loads(state_path(run_id).read_text())
 
 
+def ensure_idle():
+    for path in state_path("inventory").parent.glob("*.json"):
+        prior = json.loads(path.read_text())
+        if prior.get("container"):
+            metadata = json.loads(run(["docker", "inspect", prior["container"]]))[0]
+            if metadata["State"]["Running"]:
+                raise ValueError("Another analytics catalogue job is still running")
+
+
 def start(run_id):
+    identifier(run_id)
     check = preflight()
     if not check["plan_present"] or not check["protocol_present"]:
         raise ValueError("Run install-config before starting the job")
@@ -307,12 +321,7 @@ def start(run_id):
         raise ValueError("Less than the operational reserve of 512 MiB is free")
     if contained(DATA, "runs/" + run_id).exists() or state_path(run_id).exists():
         raise ValueError("Use a new run identifier; existing runs are preserved")
-    for path in state_path(run_id).parent.glob("*.json"):
-        prior = json.loads(path.read_text())
-        if prior.get("container"):
-            metadata = json.loads(run(["docker", "inspect", prior["container"]]))[0]
-            if metadata["State"]["Running"]:
-                raise ValueError("Another analytics catalogue job is still running")
+    ensure_idle()
     environment, _, _ = config()
     environment["CATALOG_RUN_ID"] = run_id
     container = run(
@@ -341,6 +350,7 @@ def start(run_id):
         "container": container,
         "image_id": check["image_id"],
         "status": "started",
+        "started_at": datetime.now(timezone.utc).isoformat(),
     }
     atomic(state_path(run_id), json.dumps(result).encode())
     return result
@@ -361,6 +371,43 @@ SAFE_FAILURE_MESSAGES = {
     "Expected topic names": "catalog_topics_schema",
     "Expected affiliation names": "catalog_affiliations_schema",
 }
+
+
+def summarize_logs(text):
+    """Return source locations and fixed categories, not arbitrary log text."""
+    frames = re.findall(
+        r'File "/app/(app/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py)", '
+        r"line ([0-9]+), in ([A-Za-z_][A-Za-z0-9_]*)",
+        text[-262144:],
+    )
+    result = {
+        "exception_type": None,
+        "failure_code": None,
+        "application_frames": [
+            {"file": f, "line": int(n), "function": fn} for f, n, fn in frames[-8:]
+        ],
+    }
+    for line in text[-262144:].splitlines():
+        match = re.fullmatch(
+            r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*(?:Error|Exception)): (.*)", line
+        )
+        if match:
+            name, message = match.groups()
+            result["exception_type"] = name if len(name) <= 80 else "UnknownError"
+            result["failure_code"] = SAFE_FAILURE_MESSAGES.get(message)
+    for phrase, category in (
+        ("No space left on device", "disk_full"),
+        ("Permission denied", "permission_denied"),
+        ("Connection refused", "connection_refused"),
+        ("No matching distribution found", "dependency_unavailable"),
+    ):
+        if phrase in text:
+            result["environment_error"] = category
+            break
+    http = re.search(r"HTTPStatusError: (?:Client|Server) error '([45][0-9]{2})", text)
+    if http:
+        result["http_status"] = int(http.group(1))
+    return result
 
 
 def failure_diagnostic(container, run_id, state):
@@ -389,29 +436,7 @@ def failure_diagnostic(container, run_id, state):
     summary["logs_available"] = output is not None and output.returncode == 0
     if summary["logs_available"]:
         text = output.stdout[-131072:] + "\n" + output.stderr[-131072:]
-        frames = re.findall(
-            r'File "/app/(app/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py)", '
-            r"line ([0-9]+), in ([A-Za-z_][A-Za-z0-9_]*)",
-            text,
-        )
-        summary["application_frames"] = [
-            {"file": file, "line": int(line), "function": function}
-            for file, line, function in frames[-8:]
-        ]
-        for line in text.splitlines():
-            match = re.fullmatch(
-                r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*(?:Error|Exception)): (.*)",
-                line,
-            )
-            if match:
-                name, message = match.groups()
-                summary["exception_type"] = name if len(name) <= 80 else "UnknownError"
-                summary["failure_code"] = SAFE_FAILURE_MESSAGES.get(message)
-        http = re.search(
-            r"HTTPStatusError: (?:Client|Server) error '([45][0-9]{2})", text
-        )
-        if http:
-            summary["http_status"] = int(http.group(1))
+        summary.update(summarize_logs(text))
     files = {
         "prepared_source": "prepared-source.sqlite",
         "study_prepared": "study/prepared.sqlite",
@@ -441,6 +466,218 @@ def status(run_id):
             data["container"], run_id, result
         )
     return report
+
+
+def inventory():
+    paths = sorted(state_path("inventory").parent.glob("*.json"))
+    rows = []
+    for path in paths[-50:]:
+        run_id = identifier(path.stem)
+        rows.append(
+            {
+                "run_id": run_id,
+                "completion_present": contained(
+                    DATA, "runs/" + run_id + "/completion.json"
+                ).is_file(),
+            }
+        )
+    return {
+        "runs": rows,
+        "truncated": len(paths) > 50,
+        "scope": "registered runs only; completion presence is not verification",
+    }
+
+
+def report(run_id):
+    result = {"preflight": preflight(), "job": status(run_id)}
+    progress = contained(DATA, "runs/" + run_id + "/study/progress.json")
+    stage = None
+    if progress.is_file() and progress.stat().st_size < 4096:
+        try:
+            value = json.loads(progress.read_text()).get("stage", "")
+            if re.fullmatch(
+                r"preparing_real_corpus|fit_real_nmf_[0-9]{1,3}|"
+                r"infer_frozen_topics_real_texts|annual_forecasting_and_exact_attributions|complete",
+                value,
+            ):
+                stage = value
+        except (OSError, ValueError):
+            pass
+    result["study_stage"] = stage
+    return result
+
+
+def retry(run_id, previous):
+    identifier(previous)
+    if run_id == previous:
+        raise ValueError("Retry requires a new run identifier")
+    old = status(previous)
+    if old["running"] or old["exit_code"] == 0:
+        raise ValueError("Retry requires a stopped unsuccessful run")
+    result = start(run_id)
+    result["retry_of"] = previous
+    atomic(state_path(run_id), json.dumps(result).encode())
+    return result
+
+
+def stop(run_id):
+    data = load_state(run_id)
+    if not re.fullmatch(r"[a-f0-9]{64}", data["container"]):
+        raise ValueError("Invalid registered analytics container identifier")
+    metadata = json.loads(run(["docker", "inspect", data["container"]]))[0]
+    labels = metadata.get("Config", {}).get("Labels", {}) or {}
+    if (
+        metadata.get("Name") != "/analytics-catalog-" + run_id
+        or labels.get("com.docker.compose.service") != "catalog-job"
+    ):
+        raise ValueError("Container does not match the registered analytics job")
+    if metadata["State"]["Running"]:
+        run(["docker", "stop", "--time", "30", data["container"]])
+    return {"status": "stopped", "run_id": run_id, "artifacts_preserved": True}
+
+
+CATALOG_PROBE = """
+import json,os
+import httpx
+from app.catalog import validate_url
+try:
+    url=validate_url(os.environ["ANALYTICS_CATALOG_URL"])
+    with httpx.Client(timeout=20,follow_redirects=False) as client:
+        response=client.get(url,params={"page":1,"page_size":1})
+        result={"http_status":response.status_code,"status":"http_error"}
+        if response.status_code==200:
+            payload=response.json()
+            rows=payload.get("articles") if isinstance(payload,dict) else None
+            total=payload.get("total") if isinstance(payload,dict) else None
+            valid=(isinstance(rows,list) and len(rows)<=1 and type(total) is int
+                   and total>=0 and "next_page" in payload)
+            result.update(status="passed" if valid else "schema_error")
+            if valid:
+                result.update(total=total,page_rows=len(rows),
+                    fields_present={k:bool(rows and k in rows[0]) for k in
+                    ("scopus_id","title","abstract","publication_date","doi","topics","affiliations")})
+except httpx.TimeoutException:
+    result={"status":"timeout"}
+except httpx.TransportError:
+    result={"status":"network_error"}
+except Exception:
+    result={"status":"invalid_response_or_configuration"}
+print(json.dumps(result))
+"""
+
+
+CATALOG_AUDIT = """
+import json,os
+from collections import Counter
+from datetime import datetime,timezone
+import httpx
+from app.catalog import validate_url,fetch_page,next_page_number
+from app.domain.corpus import curate
+from app.domain.common import AnalyticsError
+counts=Counter(); years=Counter(); seen=set(); identifiers=set(); expected=None; page=1
+allowed={"invalid_doi","invalid_date","missing_field","invalid_field",
+         "invalid_retrieval_time","invalid_record"}
+result={"status":"incomplete"}
+try:
+    url=validate_url(os.environ["ANALYTICS_CATALOG_URL"])
+    with httpx.Client(timeout=20,follow_redirects=False) as client:
+        while page is not None:
+            if type(page) is not int or page<1 or page in seen or len(seen)>=500:
+                raise ValueError()
+            seen.add(page)
+            payload=fetch_page(client,url,page,500)
+            if not isinstance(payload,dict): raise ValueError()
+            rows=payload.get("articles"); total=payload.get("total")
+            if (not isinstance(rows,list) or len(rows)>500
+                    or type(total) is not int or total<0):
+                raise ValueError()
+            if expected is not None and total!=expected:
+                result["status"]="catalog_changed"; break
+            expected=total
+            for row in rows:
+                counts["received"]+=1
+                if not isinstance(row,dict): counts["invalid_row"]+=1; continue
+                sid=row.get("scopus_id")
+                if not isinstance(sid,str) or not sid.strip():
+                    counts["missing_identifier"]+=1
+                elif sid in identifiers: counts["duplicate_identifiers"]+=1
+                else: identifiers.add(sid)
+                raw={"source":"centinela-platform","source_id":sid,
+                     "title":row.get("title"),"abstract":row.get("abstract"),
+                     "doi":row.get("doi") or None,
+                     "publication_date":row.get("publication_date"),
+                     "retrieved_at":datetime.now(timezone.utc).isoformat(),"access":"metadata_only"}
+                curated=curate([raw],"empirical")
+                for reject in curated["rejections"]:
+                    code=reject["code"]
+                    counts[code if code in allowed else "other_curation_error"]+=1
+                if not raw["publication_date"]: counts["missing_date"]+=1
+                if not row.get("abstract"): counts["missing_abstract"]+=1
+                for key in ("topics","affiliations"):
+                    value=row.get(key) or []
+                    if (not isinstance(value,list)
+                            or not all(isinstance(x,str) for x in value)):
+                        counts["invalid_"+key]+=1
+                for doc in curated["documents"]:
+                    if doc["publication_date"]: years[doc["publication_date"][:4]]+=1
+            if "next_page" not in payload: raise ValueError()
+            page=next_page_number(payload["next_page"],url,500)
+            if page is not None and not rows: raise ValueError()
+        else:
+            result["status"]="completed"
+except httpx.HTTPStatusError as error:
+    result.update(status="http_error",http_status=error.response.status_code)
+except AnalyticsError:
+    result["status"]="catalog_contract_or_network_error"
+except Exception:
+    result["status"]="audit_error"
+result.update(expected_total=expected,unique_identifiers=len(identifiers),pages=len(seen),
+              counts=dict(counts),curated_year_counts=dict(years))
+result["count_matches"]=(result["status"]=="completed"
+                         and expected==counts["received"]==len(identifiers))
+print(json.dumps(result))
+"""
+
+
+def catalog_probe(audit=False):
+    _, service, image_id = config()
+    network = service.get("analytics_network")
+    if not isinstance(network, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", network
+    ):
+        raise ValueError("Configured platform network is required")
+    endpoint = service.get("environment", {}).get("ANALYTICS_CATALOG_URL")
+    if not endpoint:
+        raise ValueError("Configured catalogue endpoint is required")
+    output = run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--network",
+            network,
+            "--entrypoint",
+            "python",
+            "-e",
+            "ANALYTICS_CATALOG_URL=" + endpoint,
+            image_id,
+            "-c",
+            CATALOG_AUDIT if audit else CATALOG_PROBE,
+        ]
+    )
+    return {
+        "catalog_probe": json.loads(output),
+        "scope": (
+            "read-only curation audit; no model evaluation"
+            if audit
+            else "first page only; not a complete catalogue validation"
+        ),
+    }
 
 
 def verify(run_id):
@@ -520,12 +757,18 @@ def recreate():
 
 def activate(run_id):
     report = verify(run_id)
+    data = load_state(run_id)
+    if data.get("activation_status") == "active":
+        return {
+            "status": "already_activated",
+            "release_id": report["release_id"],
+            "login_validation": "pending",
+        }
     path = contained(REPO, ".env")
     original = path.read_bytes()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     backup = REPO / (".env.bak-" + stamp)
     shutil.copy2(path, backup)
-    data = load_state(run_id)
     data["environment_backup"] = backup.name
     atomic(state_path(run_id), json.dumps(data).encode())
     atomic(
@@ -543,6 +786,8 @@ def activate(run_id):
         raise RuntimeError(
             "Activation failed; previous configuration restored"
         ) from None
+    data["activation_status"] = "active"
+    atomic(state_path(run_id), json.dumps(data).encode())
     return {
         "status": "activated_health_checked",
         "release_id": report["release_id"],
@@ -559,6 +804,8 @@ def rollback(run_id):
     path = contained(REPO, ".env")
     atomic(path, backup.read_bytes(), stat.S_IMODE(backup.stat().st_mode))
     recreate()
+    data["activation_status"] = "restored"
+    atomic(state_path(run_id), json.dumps(data).encode())
     return {"status": "previous_configuration_restored"}
 
 
@@ -574,6 +821,15 @@ def main():
         result = {
             "start": start,
             "prepare-worker": lambda _: prepare_worker(),
+            "refresh-worker": lambda _: prepare_worker(refresh=True),
+            "catalog-probe": lambda _: catalog_probe(),
+            "catalog-audit": lambda _: catalog_probe(audit=True),
+            "list-runs": lambda _: inventory(),
+            "report": report,
+            "stop": stop,
+            "retry": lambda rid: retry(
+                rid, os.environ.get("CATALOG_PREVIOUS_RUN_ID", "")
+            ),
             "status": status,
             "verify": verify,
             "activate": activate,

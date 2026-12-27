@@ -156,6 +156,9 @@ def test_start_status_verify_and_activate_use_only_analytics_resources(
     assert ops.verify("run-1")["release_id"] == "release"
     monkeypatch.setattr(ops, "recreate", lambda: None)
     assert ops.activate("run-1")["status"] == "activated_health_checked"
+    backup = ops.load_state("run-1")["environment_backup"]
+    assert ops.activate("run-1")["status"] == "already_activated"
+    assert ops.load_state("run-1")["environment_backup"] == backup
     current = (ops.REPO / ".env").read_text()
     assert "ANALYTICS_IDENTITY_ACCESS_POLICY=authenticated" in current
     assert "ANALYTICS_LAKE_DIRECTORY=/data/runs/run-1/publication" in current

@@ -1,5 +1,7 @@
 # Operaciones manuales de analytics desde GitHub Actions
 
+La ampliación consolidada del PR #28, sus acciones, límites y procedimiento de recuperación se describen en [operacion-catalogo-consolidada.md](operacion-catalogo-consolidada.md). Para preparación independiente de staging, consultar [preparacion-evaluacion-usuarios.md](preparacion-evaluacion-usuarios.md).
+
 ## Estado y límites
 
 Se reutiliza el workflow registrado `ci.yml`, con operaciones manuales sobre el runner `[self-hosted, staging]` existente. No se abre SSH ni se modifica la red. El repositorio es público: el FAA no se guarda en Git ni en artifacts. Se transfiere comprimido y dividido en secretos cifrados de Actions y se valida contra `configs/plan-reference.json` antes de escribirlo en analytics-config. Los valores no se imprimen. Los secretos dedicados son ANALYTICS_FAA_PART_COUNT y ANALYTICS_FAA_PART_01 a 09.
