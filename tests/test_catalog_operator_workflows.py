@@ -277,3 +277,86 @@ def test_deploy_never_prunes_catalogue_jobs():
     )
     source = (root / "tools/staging_catalog_actions.py").read_text()
     assert '"analytics-catalog-jobs"' in source
+
+
+@pytest.mark.parametrize("registered", ["a" * 64, "legacy-reference", None])
+def test_scoped_query_recovers_absent_jobs_without_relying_on_error_text(
+    environment, monkeypatch, registered
+):
+    calls = []
+
+    def docker(args, **kwargs):
+        calls.append(args)
+        if "inspect" in args:
+            raise RuntimeError("Localized or unrecognized Docker response")
+        return ""
+
+    monkeypatch.setattr(ops, "run", docker)
+    with pytest.raises(ops.MissingContainer):
+        ops.inspect_job("old-run", registered)
+    assert calls[-1] == [
+        "docker",
+        "ps",
+        "--all",
+        "--quiet",
+        "--no-trunc",
+        "--filter",
+        "name=^/analytics-catalog-old-run$",
+        "--filter",
+        "label=com.docker.compose.service=catalog-job",
+    ]
+    if registered != "a" * 64:
+        assert all("inspect" not in c for c in calls)
+
+
+@pytest.mark.parametrize("listing", ["existing", "unavailable"])
+def test_failed_inspection_cannot_hide_an_existing_or_unobservable_job(
+    environment, monkeypatch, listing
+):
+    def docker(args, **kwargs):
+        if "inspect" in args:
+            raise RuntimeError("Inspection failed")
+        if listing == "unavailable":
+            raise RuntimeError("Docker listing unavailable")
+        return "a" * 64
+
+    monkeypatch.setattr(ops, "run", docker)
+    with pytest.raises(RuntimeError) as error:
+        ops.inspect_job("old-run", "a" * 64)
+    assert not isinstance(error.value, ops.MissingContainer)
+
+
+def test_retry_after_unrecognized_inspect_failure_preserves_legacy_state(
+    environment, monkeypatch
+):
+    original = {"container": "a" * 64, "image_id": "sha256:" + "b" * 64}
+    ops.atomic(ops.state_path("old-run"), json.dumps(original).encode())
+
+    def docker(args, **kwargs):
+        if "inspect" in args:
+            raise RuntimeError("Unrecognized response")
+        if "ps" in args:
+            return ""
+        return "c" * 64
+
+    monkeypatch.setattr(ops, "run", docker)
+    monkeypatch.setattr(ops, "config", lambda **kw: ({}, {}, "sha256:" + "b" * 64))
+    monkeypatch.setattr(
+        ops,
+        "preflight",
+        lambda: {
+            "plan_present": True,
+            "protocol_present": True,
+            "plan_matches": True,
+            "protocol_matches": True,
+            "worker_read_access": True,
+            "worker_write_access": True,
+            "free_bytes": 10**10,
+            "image_id": "sha256:" + "b" * 64,
+        },
+    )
+    result = ops.retry("new-run", "old-run")
+    assert result["status"] == "started"
+    assert result["previous_exit_code"] is None
+    assert ops.load_state("old-run") == original
+    assert ops.load_state("new-run")["retry_of"] == "old-run"

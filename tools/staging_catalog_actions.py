@@ -307,12 +307,46 @@ def load_state(run_id):
     return json.loads(state_path(run_id).read_text())
 
 
+def inspect_job(run_id, container):
+    """Confirm absence using a scoped Docker query, not localized error text."""
+    identifier(run_id)
+    try:
+        if not isinstance(container, str) or not re.fullmatch(
+            r"[a-f0-9]{64}", container
+        ):
+            raise RuntimeError("Invalid registered analytics container identifier")
+        return json.loads(run(["docker", "inspect", container]))[0]
+    except MissingContainer:
+        raise
+    except RuntimeError as inspection_error:
+        # Restrict the fallback to this generated job name and Compose service.
+        # A failed listing is NOT absence and must remain an operational error.
+        matches = run(
+            [
+                "docker",
+                "ps",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                "name=^/analytics-catalog-" + run_id + "$",
+                "--filter",
+                "label=com.docker.compose.service=catalog-job",
+            ]
+        )
+        if not matches.strip():
+            raise MissingContainer(
+                "Registered analytics container is missing"
+            ) from None
+        raise inspection_error
+
+
 def ensure_idle():
     for path in state_path("inventory").parent.glob("*.json"):
         prior = json.loads(path.read_text())
         if prior.get("container"):
             try:
-                metadata = json.loads(run(["docker", "inspect", prior["container"]]))[0]
+                metadata = inspect_job(path.stem, prior["container"])
             except MissingContainer:
                 continue
             if metadata["State"]["Running"]:
@@ -472,7 +506,7 @@ def failure_diagnostic(container, run_id, state):
 def status(run_id):
     data = load_state(run_id)
     try:
-        result = json.loads(run(["docker", "inspect", data["container"]]))[0]["State"]
+        result = inspect_job(run_id, data["container"])["State"]
     except MissingContainer:
         previous = data.get("last_observed", {})
         return {
@@ -564,7 +598,7 @@ def stop(run_id):
     data = load_state(run_id)
     if not re.fullmatch(r"[a-f0-9]{64}", data["container"]):
         raise ValueError("Invalid registered analytics container identifier")
-    metadata = json.loads(run(["docker", "inspect", data["container"]]))[0]
+    metadata = inspect_job(run_id, data["container"])
     labels = metadata.get("Config", {}).get("Labels", {}) or {}
     if (
         metadata.get("Name") != "/analytics-catalog-" + run_id
