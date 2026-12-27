@@ -62,7 +62,37 @@ def atomic(path, content, mode=0o644):
         temporary.unlink(missing_ok=True)
 
 
-def config():
+def worker_image_id(image, *, required=True):
+    """Distinguish an absent worker from an unavailable Docker daemon privately."""
+    result = subprocess.run(
+        ["docker", "image", "inspect", image],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        daemon = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if daemon.returncode:
+            raise RuntimeError("Docker daemon is unavailable to the staging runner")
+        if required:
+            raise ValueError(
+                "Configured analytics worker image is unavailable: " + image
+            )
+        return None
+    image_id = json.loads(result.stdout)[0]["Id"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        raise ValueError("Invalid worker image identity")
+    return image_id
+
+
+def config(*, require_image=True):
     path = contained(CONFIG, "catalog-job.env")
     if not path.is_file():
         raise ValueError("Missing analytics-config/catalog-job.env")
@@ -98,8 +128,54 @@ def config():
     approval = command[command.index("--approval-reference") + 1]
     if not approval.strip() or "PENDIENTE" in approval or "REPLACE" in approval:
         raise ValueError("Replace the pending authorization reference")
-    metadata = json.loads(run(["docker", "image", "inspect", image]))[0]
-    return environment, service, metadata["Id"]
+    return environment, service, worker_image_id(image, required=require_image)
+
+
+def prepare_worker():
+    """Build only the catalogue target at the deployed reviewed revision."""
+    _, service, current = config(require_image=False)
+    if current:
+        return {"status": "worker_already_available", "image": service["image"]}
+    revision = run(["git", "rev-parse", "HEAD"])
+    if not re.fullmatch(r"[a-f0-9]{40}", revision) or revision != os.environ.get(
+        "GITHUB_SHA"
+    ):
+        raise ValueError("Worker preparation requires the deployed Actions revision")
+    if shutil.disk_usage(DATA).free < 2 * 1024**3:
+        raise ValueError(
+            "Worker build requires at least 2 GiB free; no cleanup performed"
+        )
+    image = "analytics-catalog-worker:" + revision[:12]
+    run(
+        [
+            "docker",
+            "build",
+            "--pull=false",
+            "--target",
+            "catalog-worker",
+            "--label",
+            "org.opencontainers.image.revision=" + revision,
+            "-t",
+            image,
+            ".",
+        ]
+    )
+    image_id = worker_image_id(image)
+    path = contained(CONFIG, "catalog-job.env")
+    original = path.read_text()
+    lines = [
+        line
+        for line in original.splitlines()
+        if not re.match(r"^\s*CATALOG_WORKER_IMAGE\s*=", line)
+    ]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    shutil.copy2(path, CONFIG / f"catalog-job.env.bak-{stamp}")
+    atomic(
+        path,
+        ("\n".join(lines + ["CATALOG_WORKER_IMAGE=" + image]) + "\n").encode(),
+        stat.S_IMODE(path.stat().st_mode),
+    )
+    return {"status": "worker_prepared", "image": image, "image_id": image_id}
 
 
 def install():
@@ -147,7 +223,7 @@ def preflight():
             raise ValueError(
                 "Authorized analytics directories must exist without symlinks"
             )
-    _, service, image_id = config()
+    _, service, image_id = config(require_image=False)
     reference = json.loads((REPO / "configs" / "plan-reference.json").read_text())
     plan = contained(CONFIG, "plan.pdf")
     protocol = contained(CONFIG, "protocol.json")
@@ -161,29 +237,31 @@ def preflight():
         )
     except (OSError, ValueError):
         protocol_matches = False
-    probe = json.loads(
-        run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--entrypoint",
-                "python",
-                "-v",
-                str(CONFIG) + ":/config:ro",
-                "-v",
-                str(DATA) + ":/data",
-                image_id,
-                "-c",
-                "import os,json; print(json.dumps({"
-                '"write":os.access("/data",os.W_OK),'
-                '"read":all(os.access("/config/"+f,os.R_OK) '
-                'for f in ("plan.pdf","protocol.json"))}))',
-            ]
+    probe = {"read": None, "write": None}
+    if image_id:
+        probe = json.loads(
+            run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--entrypoint",
+                    "python",
+                    "-v",
+                    str(CONFIG) + ":/config:ro",
+                    "-v",
+                    str(DATA) + ":/data",
+                    image_id,
+                    "-c",
+                    "import os,json; print(json.dumps({"
+                    '"write":os.access("/data",os.W_OK),'
+                    '"read":all(os.access("/config/"+f,os.R_OK) '
+                    'for f in ("plan.pdf","protocol.json"))}))',
+                ]
+            )
         )
-    )
     return {
         "status": "checked",
         "plan_matches": plan_matches,
@@ -196,6 +274,7 @@ def preflight():
         "plan_present": (CONFIG / "plan.pdf").is_file(),
         "protocol_present": (CONFIG / "protocol.json").is_file(),
         "image": service["image"],
+        "image_present": image_id is not None,
         "image_id": image_id,
     }
 
@@ -410,6 +489,7 @@ def main():
     else:
         result = {
             "start": start,
+            "prepare-worker": lambda _: prepare_worker(),
             "status": status,
             "verify": verify,
             "activate": activate,

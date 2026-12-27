@@ -19,6 +19,8 @@ El despliegue normal debe terminar antes de ejecutar la tarea. Se exige que el H
 1. `preflight`: comprueba rutas permitidas, configuración, montaje de datos/config, imagen local, disco y presencia de archivos. Si la referencia de autorización continúa PENDIENTE, ejecutar install-config y repetir preflight.
 2. `install-config`: restaura el FAA desde los secretos cifrados, exige su SHA-256 y copia el protocolo institucional versionado. Guarda copias fechadas de archivos existentes y reemplaza únicamente el marcador conocido de autorización en catalog-job.env. No modifica red, imagen ni otros valores del job.
 3. `preflight`: comprobar permisos y al menos 512 MiB libres como reserva operativa mínima de esta automatización, no como garantía de capacidad total. Los datos y el modelado pueden necesitar más espacio. No realiza limpieza de Docker.
+   Si `image_present` es falso, los permisos del worker quedan sin comprobar (`null`). Una imagen no disponible se distingue del fallo de acceso al daemon, sin imprimir sus mensajes privados.
+   La operación explícita `prepare-worker` construye solo el target `catalog-worker` desde la revisión desplegada que coincide con `GITHUB_SHA`. Exige 2 GiB libres como reserva mínima para la construcción, conserva las imágenes existentes y no hace limpieza. La nueva etiqueta contiene la revisión, y solo tras una construcción e inspección correctas se respalda `catalog-job.env` y se actualiza `CATALOG_WORKER_IMAGE`. Después es obligatorio repetir preflight. Si la imagen configurada está disponible, no se construye ni cambia nada. Este paso no inicia la carga.
 4. `start`: elegir catalog_run_id nuevo, por ejemplo platform-actions-first-load. Lanza únicamente catalog-job, sin build/pull ni dependencias. Guarda el identificador del contenedor y la imagen local en analytics-config/actions-state. Rechaza ejecuciones existentes y otro job registrado aún activo. Continúa en segundo plano al terminar Actions.
 5. `status`: consultar el mismo catalog_run_id. Un exit_code no es final mientras running sea true. Se informa si completion.json existe.
 6. `verify`: exige job terminado con exit code cero y completion.json. Ejecuta app.catalog_verify con la imagen registrada, red deshabilitada y datos de solo lectura. Guarda verification.json en la ejecución. No sustituye las comprobaciones de login y frontend.
@@ -26,6 +28,10 @@ El despliegue normal debe terminar antes de ejecutar la tarea. Se exige que el H
 8. `rollback`: restaura la copia de .env asociada a esa ejecución y recrea únicamente analytics-service.
 
 El grupo de concurrencia analytics-staging-operation coordina la tarea con el despliegue de analytics. No cancela jobs activos. Las operaciones manuales no disparan a la vez el despliegue normal del servicio. No ejecutan prune, down ni remove-orphans. La concurrencia no controla despliegues de otros repositorios.
+
+## Primera ejecución institucional del operador
+
+El PR #24 se integró en `81d958a`, y su CI y despliegue finalizaron correctamente. La instalación de configuración terminó con éxito en la ejecución `52041981155`: se comprobó la huella del FAA, se copió el protocolo institucional y se reemplazó el marcador de autorización. El preflight posterior `52042028893` se detuvo en `docker image inspect` de la imagen configurada. Ese resultado no confirma todavía que falte la imagen ni certifica permisos o capacidad de almacenamiento. No se inició carga ni se activó una publicación. La ampliación de diagnóstico y `prepare-worker` debe revisarse por PR antes de usarla en el servidor.
 
 ## Inputs de API
 
@@ -47,4 +53,4 @@ Actions muestra solo resúmenes de estado e integridad. No se suben .env, secret
 
 ## Verificaciones realizadas
 
-La API acept� un workflow_dispatch con los nuevos inputs en la rama de trabajo (HTTP 204). La condici�n develop impide operaciones institucionales desde esa rama. Los secretos cifrados del FAA quedaron provisionados y se a�adieron doce pruebas locales del operador. Este resultado no comprueba a�n permisos de archivos ni acceso Docker del runner en el servidor.
+La API aceptó un workflow_dispatch con los nuevos inputs en la rama de trabajo (HTTP 204). La condición develop impide operaciones institucionales desde esa rama. Los secretos cifrados del FAA quedaron provisionados y se añadieron doce pruebas locales del operador. Este resultado no comprueba aún permisos de archivos ni acceso Docker del runner en el servidor.
