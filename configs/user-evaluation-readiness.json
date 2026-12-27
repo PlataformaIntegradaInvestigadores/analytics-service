@@ -1,0 +1,23 @@
+{
+  "version": "centinela-user-evaluation-readiness-v1",
+  "traceability": ["OE2", "OE6", "R41"],
+  "instrument_status": "proposed_ad_hoc_rubric_requires_tutor_review",
+  "collection_gates": ["institutional_release_verified", "normal_login_verified", "tutor_instrument_review", "participant_consent"],
+  "tasks": [
+    {"task_id":"T01","instruction":"Identifique el periodo cubierto por el estudio y cambie el intervalo de años.","success_criterion":"Distingue cobertura del corpus y filtro visual; gráfico y tabla muestran el mismo intervalo."},
+    {"task_id":"T02","instruction":"Seleccione un tema del mapa y explique uno de sus términos frecuentes.","success_criterion":"Encuentra el tema y distingue frecuencia documental de peso del modelo y porcentaje de similitud."},
+    {"task_id":"T03","instruction":"Cambie la similitud mínima y explique qué relaciones permanecen visibles.","success_criterion":"Relaciona el umbral con la visualización de enlaces sin interpretarlo como probabilidad o causalidad."},
+    {"task_id":"T04","instruction":"Encuentre la evolución observada de un tema y su pronóstico; consulte su evaluación.","success_criterion":"Distingue años observados, evaluación retrospectiva y proyección desde el corte; interpreta MAE como error en la unidad indicada."},
+    {"task_id":"T05","instruction":"Consulte una explicación del pronóstico y describa qué aporta una variable.","success_criterion":"Distingue contribución del modelo y efecto causal; reconoce las limitaciones de cobertura y horizonte."},
+    {"task_id":"T06","instruction":"Abra todos los artículos de un tema, cambie el orden y pase de página.","success_criterion":"Conserva tema y orden, localiza la afinidad cuando aplica y distingue afinidad temática de calidad científica."}
+  ],
+  "measurements": {
+    "success":"Moderador: 1 si alcanza el criterio sin ayuda que revele la respuesta, 0 si no lo alcanza; vacío si no se intentó.",
+    "seconds":"Tiempo desde que termina de leerse la tarea hasta su resolución o abandono; registrar la razón del abandono aparte. Excluir creación de cuenta y consentimiento.",
+    "comprehension":"Moderador, rúbrica ad hoc: 1 explicación incorrecta; 2 confusiones importantes; 3 explicación parcialmente correcta; 4 correcta con omisiones menores; 5 correcta y reconoce el límite relevante. Vacío si no fue observado.",
+    "actionability":"Participante, pregunta ad hoc: ¿Cuánto le ayuda esta función a responder una pregunta de su trabajo? 1 nada, 2 poco, 3 moderadamente, 4 bastante, 5 mucho. Vacío si no responde."
+  },
+  "moderation":"Mismo guion por participante. Pedir pensar en voz alta sin sugerir respuestas. Registrar ayudas, incidencias y contexto. No convertir un fallo técnico en un éxito. Cualquier límite temporal debe acordarse antes y aplicarse igual.",
+  "privacy":"Identificador seudónimo, sin nombre, correo o contraseña en respuestas. Consentimiento y clave de identidades separados bajo custodia autorizada. No subir respuestas ni grabaciones al repositorio público.",
+  "analysis":"Éxito por tarea, tiempos, comprensión y accionabilidad con denominadores y faltantes explícitos. Análisis descriptivo; no prueba causal, escala validada SUS ni generalización poblacional. Definir selección y tamaño de participantes con la tutora antes de reclutar."
+}
