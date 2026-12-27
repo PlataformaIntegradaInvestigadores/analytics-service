@@ -18,7 +18,10 @@ from app.main import create_app
 from app.research_execution import run_study
 
 
-def test_catalogue_to_queryable_analytical_publication(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_rejection", [False, True])
+def test_catalogue_to_queryable_analytical_publication(
+    tmp_path, monkeypatch, with_rejection
+):
     source = tmp_path / "source.sqlite"
     write_corpus(source)
     with closing(sqlite3.connect(source)) as db:
@@ -29,15 +32,21 @@ def test_catalogue_to_queryable_analytical_publication(tmp_path, monkeypatch):
             )
         ]
 
+    wire_records = records + (
+        [dict(records[0], scopus_id="invalid-title-fixture", title="")]
+        if with_rejection
+        else []
+    )
+
     def handler(request):
         page = int(request.url.params["page"])
         size = int(request.url.params["page_size"])
         return httpx.Response(
             200,
             json={
-                "total": len(records),
-                "articles": records[(page - 1) * size : page * size],
-                "next_page": page + 1 if page * size < len(records) else None,
+                "total": len(wire_records),
+                "articles": wire_records[(page - 1) * size : page * size],
+                "next_page": page + 1 if page * size < len(wire_records) else None,
             },
         )
 
@@ -142,7 +151,10 @@ def test_catalogue_to_queryable_analytical_publication(tmp_path, monkeypatch):
     assert receipt["catalog_release_id"] == loaded["release_id"]
     from app.catalog_verify import verify
 
-    assert verify(cli_work / "publication")["source_articles"] == len(records)
+    verified = verify(cli_work / "publication")
+    assert verified["source_articles"] == len(records)
+    assert verified["catalog_received"] == len(wire_records)
+    assert verified["catalog_rejected"] == int(with_rejection)
     with pytest.raises(FileExistsError):
         prepare(intake, loaded["release_id"], corpus)
     report = tmp_path / "study" / "protocol.json"

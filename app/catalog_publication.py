@@ -141,6 +141,8 @@ def publish(
         "lexical_policy": POLICY,
         "author_catalog_available": False,
         "source": "centinela-platform-api",
+        "catalog_received": source["lineage"]["received"],
+        "catalog_rejected": source["lineage"].get("rejected", 0),
         "descriptor_origin": "author_keywords_from_search_topics",
         "human_evaluation": "pending",
     }

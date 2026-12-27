@@ -169,3 +169,45 @@ def test_rejects_invalid_next_page_contract(value):
 
     with pytest.raises(AnalyticsError):
         next_page_number(value, URL, 500)
+
+
+@pytest.mark.parametrize(
+    "field,value,code",
+    [
+        ("title", "  ", "missing_field"),
+        ("doi", "not-a-doi", "invalid_doi"),
+        ("publication_date", None, "missing_publication_date"),
+    ],
+)
+def test_row_curation_keeps_bronze_and_reconciles_quarantine(
+    tmp_path, field, value, code
+):
+    import json
+
+    bad = article("bad")
+    bad[field] = value
+    rows = [article("good"), bad]
+
+    def handler(request):
+        return httpx.Response(
+            200, json={"total": 2, "articles": rows, "next_page": None}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = ingest(URL, tmp_path / "lake", "Approval", client=client)
+        assert (
+            ingest(URL, tmp_path / "lake", "Approval", client=client)["status"]
+            == "unchanged"
+        )
+    assert result["articles"] == 1 and result["rejected"] == 1
+    archive = LayerStore(tmp_path / "lake/catalog-intake")
+    release = archive.release()
+    assert release["lineage"]["received"] == 2
+    assert release["tables"]["bronze_catalog_articles"]["rows"] == 2
+    rejected = list(archive.read_table(release, "silver_catalog_rejections"))
+    assert code in json.loads(rejected[0]["codes"])
+    originals = [
+        json.loads(r["payload"])
+        for r in archive.read_table(release, "bronze_catalog_articles")
+    ]
+    assert bad in originals

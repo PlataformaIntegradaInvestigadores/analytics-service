@@ -110,6 +110,9 @@ def ingest(
                     "publication_date TEXT,"
                     "year INTEGER,document TEXT,original TEXT)"
                 )
+                db.execute(
+                    "CREATE TABLE rejections(article_id TEXT PRIMARY KEY,codes TEXT)"
+                )
                 page, expected_total, received, duplicates = 1, None, 0, 0
                 seen_pages = set()
                 while page is not None:
@@ -203,10 +206,14 @@ def ingest(
                         result["quality"]["rejected_rows"]
                         or not raw["publication_date"]
                     ):
-                        raise AnalyticsError(
-                            "catalog_article",
-                            "Article failed curation or has no publication date",
+                        codes = sorted({r["code"] for r in result["rejections"]})
+                        if not raw["publication_date"]:
+                            codes.append("missing_publication_date")
+                        db.execute(
+                            "INSERT INTO rejections VALUES(?,?)",
+                            (identifier, canonical_json(codes)),
                         )
+                        continue
                     doc = result["documents"][0]
                     # Keep source topics separate from learned NMF topics.
                     topics = row.get("topics") or []
@@ -235,6 +242,17 @@ def ingest(
                             encoded,
                         ),
                     )
+                rejected = db.execute("SELECT COUNT(*) FROM rejections").fetchone()[0]
+                accepted = db.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+                if not accepted:
+                    raise AnalyticsError(
+                        "catalog_empty_curated",
+                        "Catalogue curation left no valid articles",
+                    )
+                if accepted + rejected != expected_total:
+                    raise AnalyticsError(
+                        "catalog_count", "Curated and rejected counts differ from total"
+                    )
             archive = LayerStore(
                 lake / "catalog-intake", create=True, table_format="delta"
             )
@@ -245,12 +263,18 @@ def ingest(
                     raise
                 previous = None
             source = fingerprint([r for r in sqlite3_rows(database)])
-            if previous and previous["lineage"].get("source_version") == source:
+            if (
+                previous
+                and previous["lineage"].get("source_version") == source
+                and previous["lineage"].get("curation_policy")
+                == "catalog-quarantine-v1"
+            ):
                 archive.verify(previous["release_id"])
                 return {
                     "status": "unchanged",
                     "release_id": previous["release_id"],
                     "articles": previous["tables"]["silver_articles"]["rows"],
+                    "rejected": rejected,
                 }
             lineage = {
                 "source_version": source,
@@ -260,6 +284,9 @@ def ingest(
                 "approval_reference_sha256": fingerprint(approval_reference),
                 "retrieved_at": retrieved,
                 "received": received,
+                "accepted": accepted,
+                "rejected": rejected,
+                "curation_policy": "catalog-quarantine-v1",
                 "duplicates": duplicates,
                 "pages": len(seen_pages),
                 "purpose": "platform intake pending analytical publication",
@@ -272,6 +299,9 @@ def ingest(
                     "silver_articles": _sql_table(
                         database, "articles", layer="silver", integers=("year",)
                     ),
+                    "silver_catalog_rejections": _sql_table(
+                        database, "rejections", layer="silver"
+                    ),
                 },
                 {},
                 lineage,
@@ -283,6 +313,7 @@ def ingest(
                 "release_id": release["release_id"],
                 "articles": release["tables"]["silver_articles"]["rows"],
                 "duplicates": duplicates,
+                "rejected": rejected,
             }
     finally:
         if own_client:
