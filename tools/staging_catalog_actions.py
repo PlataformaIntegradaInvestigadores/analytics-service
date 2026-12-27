@@ -346,10 +346,89 @@ def start(run_id):
     return result
 
 
+SAFE_FAILURE_MESSAGES = {
+    "Catalogue request failed": "catalog_unavailable",
+    "Expected total and an article list": "catalog_schema",
+    "Invalid catalogue page": "catalog_schema",
+    "Catalogue count changed during the load": "catalog_changed",
+    "Received count differs from catalogue total": "catalog_count",
+    "Unexpected pagination URL": "catalog_pagination",
+    "Invalid or cyclic pagination": "catalog_pagination",
+    "Empty nonterminal page": "catalog_pagination",
+    "Article needs a nonempty Scopus identifier": "catalog_identifier",
+    "Repeated article has different content": "catalog_conflict",
+    "Article failed curation or has no publication date": "catalog_curation",
+    "Expected topic names": "catalog_topics_schema",
+    "Expected affiliation names": "catalog_affiliations_schema",
+}
+
+
+def failure_diagnostic(container, run_id, state):
+    """Summarize only known errors and source locations, never raw worker logs."""
+    if not re.fullmatch(r"[a-f0-9]{64}", container):
+        raise ValueError("Invalid registered analytics container identifier")
+    summary = {
+        "logs_available": False,
+        "oom_killed": bool(state.get("OOMKilled", False)),
+        "exception_type": None,
+        "failure_code": None,
+        "application_frames": [],
+    }
+    try:
+        output = subprocess.run(
+            ["docker", "logs", "--tail", "120", container],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        output = None
+    summary["logs_available"] = output is not None and output.returncode == 0
+    if summary["logs_available"]:
+        text = output.stdout[-131072:] + "\n" + output.stderr[-131072:]
+        frames = re.findall(
+            r'File "/app/(app/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py)", '
+            r"line ([0-9]+), in ([A-Za-z_][A-Za-z0-9_]*)",
+            text,
+        )
+        summary["application_frames"] = [
+            {"file": file, "line": int(line), "function": function}
+            for file, line, function in frames[-8:]
+        ]
+        for line in text.splitlines():
+            match = re.fullmatch(
+                r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*(?:Error|Exception)): (.*)",
+                line,
+            )
+            if match:
+                name, message = match.groups()
+                summary["exception_type"] = name if len(name) <= 80 else "UnknownError"
+                summary["failure_code"] = SAFE_FAILURE_MESSAGES.get(message)
+        http = re.search(
+            r"HTTPStatusError: (?:Client|Server) error '([45][0-9]{2})", text
+        )
+        if http:
+            summary["http_status"] = int(http.group(1))
+    files = {
+        "prepared_source": "prepared-source.sqlite",
+        "study_prepared": "study/prepared.sqlite",
+        "study_report": "study/report.json",
+        "publication_catalog": "publication/catalog.sqlite",
+    }
+    root = contained(DATA, "runs/" + identifier(run_id))
+    summary["artifacts_present"] = {
+        key: contained(root, name).is_file() for key, name in files.items()
+    }
+    return summary
+
+
 def status(run_id):
     data = load_state(run_id)
     result = json.loads(run(["docker", "inspect", data["container"]]))[0]["State"]
-    return {
+    report = {
         "run_id": run_id,
         "running": result["Running"],
         "exit_code": result["ExitCode"],
@@ -357,6 +436,11 @@ def status(run_id):
             DATA / "runs", run_id + "/completion.json"
         ).is_file(),
     }
+    if not result["Running"] and result["ExitCode"] != 0:
+        report["failure_diagnostic"] = failure_diagnostic(
+            data["container"], run_id, result
+        )
+    return report
 
 
 def verify(run_id):

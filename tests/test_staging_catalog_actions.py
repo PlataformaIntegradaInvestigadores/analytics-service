@@ -333,3 +333,81 @@ def test_prepare_worker_refuses_wrong_revision_low_disk_and_failed_build(
         lambda **kw: ({}, {"image": "analytics-catalog-worker:old"}, "id"),
     )
     assert ops.prepare_worker()["status"] == "worker_already_available"
+
+
+def test_failed_job_status_reports_safe_diagnostics_without_raw_logs(
+    environment, monkeypatch
+):
+    container = "c" * 64
+    ops.atomic(
+        ops.state_path("failed-1"), json.dumps({"container": container}).encode()
+    )
+    folder = ops.DATA / "runs" / "failed-1"
+    folder.mkdir(parents=True)
+    (folder / "prepared-source.sqlite").touch()
+    monkeypatch.setattr(
+        ops,
+        "run",
+        lambda *a, **kw: json.dumps(
+            [{"State": {"Running": False, "ExitCode": 1, "OOMKilled": False}}]
+        ),
+    )
+    commands = []
+
+    def docker(args, **kwargs):
+        commands.append(args)
+        assert kwargs["timeout"] == 20
+        return SimpleNamespace(
+            returncode=0,
+            stdout="PRIVATE_ARTICLE_TITLE secret-token=keep-private\n",
+            stderr=(
+                '  File "/app/app/catalog.py", line 204, in ingest\n'
+                '    raw = {"abstract": "PRIVATE_ABSTRACT"}\n'
+                "app.domain.common.AnalyticsError: "
+                "Article failed curation or has no publication date\n"
+            ),
+        )
+
+    monkeypatch.setattr(ops.subprocess, "run", docker)
+    report = ops.status("failed-1")
+    diagnostic = report["failure_diagnostic"]
+    assert report["completion_present"] is False
+    assert diagnostic["failure_code"] == "catalog_curation"
+    assert diagnostic["exception_type"] == "AnalyticsError"
+    assert diagnostic["application_frames"] == [
+        {"file": "app/catalog.py", "line": 204, "function": "ingest"}
+    ]
+    assert diagnostic["artifacts_present"]["prepared_source"] is True
+    assert "PRIVATE" not in json.dumps(report)
+    assert "secret-token" not in json.dumps(report)
+    assert commands == [["docker", "logs", "--tail", "120", container]]
+
+
+@pytest.mark.parametrize("mode", ["unknown", "http", "timeout", "denied"])
+def test_failure_diagnostic_omits_unknown_messages_and_handles_log_errors(
+    environment, monkeypatch, mode
+):
+    def docker(args, **kwargs):
+        if mode == "timeout":
+            raise ops.subprocess.TimeoutExpired(args, 20)
+        if mode == "denied":
+            return SimpleNamespace(returncode=1, stdout="", stderr="private daemon")
+        text = (
+            "httpx.HTTPStatusError: Server error '503 Service Unavailable' "
+            "for url 'http://private-host/?secret=private-token'"
+            if mode == "http"
+            else "ValueError: private-corpus-contents"
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr=text)
+
+    monkeypatch.setattr(ops.subprocess, "run", docker)
+    report = ops.failure_diagnostic("a" * 64, "failed-1", {"OOMKilled": True})
+    assert report["oom_killed"] is True
+    assert report["failure_code"] is None
+    assert "private" not in json.dumps(report)
+    if mode == "http":
+        assert report["http_status"] == 503
+    if mode in ("timeout", "denied"):
+        assert report["logs_available"] is False
+    with pytest.raises(ValueError, match="registered analytics"):
+        ops.failure_diagnostic("identity-service", "failed-1", {})
