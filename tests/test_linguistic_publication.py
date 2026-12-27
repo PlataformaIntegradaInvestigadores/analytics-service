@@ -200,6 +200,65 @@ def test_publish_and_query_preserves_historical_release(lexical_run, tmp_path):
                 path + "/documents",
                 params={**params, "representative": False, "limit": 50},
             ).json()
+            for ordering in ("affinity", "year_desc", "year_asc"):
+                full = client.get(
+                    path + "/documents",
+                    params={
+                        "release_id": release,
+                        "topic_id": topic,
+                        "sort": ordering,
+                        "limit": 50,
+                    },
+                ).json()
+                first = client.get(
+                    path + "/documents",
+                    params={
+                        "release_id": release,
+                        "topic_id": topic,
+                        "sort": ordering,
+                        "limit": 5,
+                    },
+                ).json()
+                second = client.get(
+                    path + "/documents",
+                    params={
+                        "release_id": release,
+                        "topic_id": topic,
+                        "sort": ordering,
+                        "limit": 5,
+                        "offset": 5,
+                    },
+                ).json()
+                assert first["items"] + second["items"] == full["items"][:10]
+                key = (
+                    (lambda d: (-d["assignment_share"], d["article_id"]))
+                    if ordering == "affinity"
+                    else (
+                        lambda d, ordering=ordering: (
+                            (-d["year"] if ordering == "year_desc" else d["year"]),
+                            d["article_id"],
+                        )
+                    )
+                )
+                assert full["items"] == sorted(full["items"], key=key)
+                assert all(
+                    "assignment_share" in d and d["abstract_excerpt"]
+                    for d in full["items"]
+                )
+            assert (
+                client.get(
+                    path + "/documents",
+                    params={"release_id": release, "sort": "affinity"},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.get(
+                    path + "/documents",
+                    params={"release_id": release, "sort": "invalid"},
+                ).status_code
+                == 422
+            )
             by_id = {d["article_id"]: d for d in chronological["items"]}
             for document in docs["items"]:
                 assert (

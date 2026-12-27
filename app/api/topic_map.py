@@ -1,6 +1,7 @@
 """Authorized, read-only thematic exploration of committed layer releases."""
 
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -123,6 +124,7 @@ def topic_documents(
     limit: int = Query(20, ge=1, le=50),
     term: str | None = Query(None, min_length=1, max_length=80),
     representative: bool = False,
+    sort: Literal["affinity", "year_desc", "year_asc"] | None = None,
 ):
     if topic_id is None:
         archive = _store(request)
@@ -154,11 +156,18 @@ def topic_documents(
                 raise HTTPException(404, detail={"code": "topic_term_not_found"})
             wanted_ids = {article_id for value, article_id in matches if value == term}
         selected = [d for d in selected if d["article_id"] in wanted_ids]
+    ordering = sort or ("affinity" if representative else "year_asc")
+    if ordering == "affinity" and topic_id is None:
+        raise HTTPException(422, detail={"code": "topic_required_for_affinity"})
     selected.sort(
         key=(
             (lambda d: (-d["assignment_share"], d["article_id"]))
-            if representative
-            else (lambda d: (d["year"], d["article_id"]))
+            if ordering == "affinity"
+            else (
+                (lambda d: (-d["year"], d["article_id"]))
+                if ordering == "year_desc"
+                else (lambda d: (d["year"], d["article_id"]))
+            )
         )
     )
     page = selected[offset : offset + limit]
@@ -186,8 +195,12 @@ def topic_documents(
         "term": term,
         "order": (
             "descending_assignment_share_then_article_id"
-            if representative
-            else "year_then_article_id"
+            if ordering == "affinity"
+            else (
+                "descending_year_then_article_id"
+                if ordering == "year_desc"
+                else "year_then_article_id"
+            )
         ),
         "total": len(selected),
         "offset": offset,

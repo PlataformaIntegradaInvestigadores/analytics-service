@@ -1,0 +1,21 @@
+{
+  "start_year": 2019,
+  "topic_fit_end": 2022,
+  "validation_end": 2023,
+  "test_end": 2024,
+  "min_topic_fit_years": 4,
+  "topic_candidates": [
+    20
+  ],
+  "ridge_alphas": [
+    0.1,
+    1.0,
+    10.0,
+    100.0
+  ],
+  "max_features": 5000,
+  "min_df": 3,
+  "seed": 42,
+  "approval_reference": "Consulta del catálogo interno y primera carga autorizadas por Danny Cabrera en su correo de habilitación de staging.",
+  "rationale": "Protocolo institucional para el catálogo 2019–2024. Ajuste temático 2019–2022, validación 2023, evaluación retrospectiva 2024 y proyección desde el corte a 2025. Se conserva k=20 como resolución técnica de la interfaz, sin afirmar que sea óptimo para estos datos. Cobertura escasa en 2019 e incierta en 2021; un año de validación y uno de evaluación; los temas no equivalen a años temporales independientes. Registrar evaluaciones previas antes de afirmar independencia del periodo 2024."
+}

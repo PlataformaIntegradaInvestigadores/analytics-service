@@ -318,3 +318,24 @@ def test_short_window_study_runs_end_to_end(tmp_path):
     assert result["validation"]["ridge"]["n"] == len(report["series"])
     comparison = forecast_comparison(report["series"], report["protocol"], prediction)
     assert comparison["last_observed_year"] == 2024
+
+
+def test_institutional_protocol_file_is_explicit_and_valid():
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "configs"
+        / "protocol.staging-2019-2024.json"
+    )
+    protocol = StudyProtocol.model_validate_json(path.read_text(encoding="utf8"))
+    assert protocol.min_topic_fit_years == 4
+    assert (
+        protocol.start_year,
+        protocol.topic_fit_end,
+        protocol.validation_end,
+        protocol.test_end,
+    ) == (2019, 2022, 2023, 2024)
+    assert protocol.topic_candidates == [20]
+    assert min(protocol.topic_candidates) >= 4
+    assert protocol.model_dump()["min_topic_fit_years"] == 4
