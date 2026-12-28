@@ -18,9 +18,12 @@ from app.main import create_app
 from app.research_execution import run_study
 
 
-@pytest.mark.parametrize("with_rejection", [False, True])
+@pytest.mark.parametrize(
+    "with_rejection,shared_doi,short_window",
+    [(False, False, False), (True, False, False), (True, True, True)],
+)
 def test_catalogue_to_queryable_analytical_publication(
-    tmp_path, monkeypatch, with_rejection
+    tmp_path, monkeypatch, with_rejection, shared_doi, short_window
 ):
     source = tmp_path / "source.sqlite"
     write_corpus(source)
@@ -32,6 +35,42 @@ def test_catalogue_to_queryable_analytical_publication(
             )
         ]
 
+    if short_window:
+        records = [r for r in records if int(r["publication_date"][:4]) >= 2007]
+        # Twenty requested components require sufficiently diverse training
+        # texts; the legacy fixture contains only two lexical families.
+        families = [
+            "marine coral ocean reef",
+            "forest woodland canopy timber",
+            "patient clinical hospital therapy",
+            "quantum photon particle spin",
+            "software compiler programming algorithm",
+            "galaxy stellar cosmic telescope",
+            "volcano seismic magma eruption",
+            "river watershed hydrology stream",
+            "crop irrigation harvest agriculture",
+            "robot actuator sensor automation",
+            "gene genome molecular sequence",
+            "battery electrode lithium voltage",
+            "education classroom student curriculum",
+            "economy finance market inflation",
+            "architecture concrete building construction",
+            "protein enzyme metabolism peptide",
+            "solar wind renewable turbine",
+            "transport traffic vehicle highway",
+            "archaeology artifact ancient excavation",
+            "polymer material composite tensile",
+        ]
+        for index, record in enumerate(records):
+            record["publication_date"] = (
+                str(int(record["publication_date"][:4]) + 12) + "-01-01"
+            )
+            family = families[index % len(families)]
+            record["title"] = family + " technical fixture " + record["scopus_id"]
+            record["abstract"] = (family + " ") * 5 + "observed technical measurements"
+    if shared_doi:
+        for record in records:
+            record["doi"] = "10.1234/technical-shared-doi"
     wire_records = records + (
         [dict(records[0], scopus_id="invalid-title-fixture", title="")]
         if with_rejection
@@ -62,6 +101,15 @@ def test_catalogue_to_queryable_analytical_publication(
     corpus = tmp_path / "corpus.sqlite"
     manifest = prepare(intake, loaded["release_id"], corpus)
     assert manifest["articles"] == len(records)
+    assert manifest["document_identity_policy"] == "centinela-platform-scopus-v1"
+    with closing(sqlite3.connect(corpus)) as db:
+        rows = list(db.execute("SELECT article_id,document,original FROM articles"))
+    assert len({json.loads(r[1])["document_id"] for r in rows}) == len(records)
+    if shared_doi:
+        assert all(
+            json.loads(r[1])["doi"] == "10.1234/technical-shared-doi" for r in rows
+        )
+        assert all(json.loads(r[2])["document_id"].startswith("doi:") for r in rows)
     protocol = {
         "start_year": 2000,
         "topic_fit_end": 2008,
@@ -74,6 +122,16 @@ def test_catalogue_to_queryable_analytical_publication(
         "approval_reference": "Technical contract fixture",
         "rationale": "Prespecified partitions for technical contract validation",
     }
+    if short_window:
+        protocol.update(
+            start_year=2019,
+            topic_fit_end=2022,
+            validation_end=2023,
+            test_end=2024,
+            min_topic_fit_years=4,
+            topic_candidates=[20],
+            max_features=1000,
+        )
     run_study(corpus, tmp_path / "study", protocol)
     plan = tmp_path / "plan.pdf"
     plan.write_bytes(b"Plan fixture")

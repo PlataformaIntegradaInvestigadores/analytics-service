@@ -13,7 +13,7 @@ from app.catalog import ingest
 from app.core.provenance import sha256_file
 from app.data.layers import LayerStore
 from app.data.models import ModelStore
-from app.domain.common import AnalyticsError, canonical_json
+from app.domain.common import AnalyticsError, canonical_json, fingerprint
 from app.domain.linguistic_quality import POLICY, normalize_model_text
 from app.layer import _objects, _verified_report
 from app.linguistic_release import _derived_tables
@@ -39,6 +39,11 @@ def prepare(intake, release_id, output):
             for row in archive.read_table(release, "silver_articles"):
                 doc = json.loads(row["document"])
                 original = canonical_json(doc)
+                # The catalogue unit is the Scopus record. DOI is bibliographic
+                # metadata and may be shared by records with different texts.
+                doc["document_id"] = "source:" + fingerprint(
+                    ["centinela-platform", row["article_id"]]
+                )
                 for field in ("title", "abstract"):
                     if doc.get(field):
                         doc[field], _ = normalize_model_text(doc[field])
@@ -59,6 +64,7 @@ def prepare(intake, release_id, output):
                 "articles": release["tables"]["silver_articles"]["rows"],
                 "catalog_release_id": release_id,
                 "lexical_policy": POLICY,
+                "document_identity_policy": "centinela-platform-scopus-v1",
             }
             db.execute("INSERT INTO manifest VALUES(?)", (canonical_json(manifest),))
     except BaseException:
@@ -139,10 +145,12 @@ def publish(
         "source_snapshot_sha256": sha256_file(corpus),
         "signed_plan_sha256": sha256_file(plan),
         "lexical_policy": POLICY,
+        "document_identity_policy": origin.get("document_identity_policy", "legacy"),
         "author_catalog_available": False,
         "source": "centinela-platform-api",
         "catalog_received": source["lineage"]["received"],
         "catalog_rejected": source["lineage"].get("rejected", 0),
+        "catalog_profile": source["lineage"].get("catalog_profile", {}),
         "descriptor_origin": "author_keywords_from_search_topics",
         "human_evaluation": "pending",
     }

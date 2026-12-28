@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from app.data.layers import LayerStore
+from app.domain.catalog_profile import CatalogProfiler
 from app.domain.common import AnalyticsError, canonical_json, fingerprint
 from app.domain.corpus import curate
 from app.layer import _sql_table
@@ -187,27 +188,31 @@ def ingest(
                         "catalog_count", "Received count differs from catalogue total"
                     )
                 retrieved = datetime.now(UTC).isoformat()
+                profile = CatalogProfiler()
                 for identifier, encoded in db.execute(
                     "SELECT article_id,payload FROM incoming ORDER BY article_id"
                 ):
                     row = json.loads(encoded)
+                    profile.observe(row)
                     raw = {
                         "source": "centinela-platform",
                         "source_id": identifier,
                         "title": row.get("title"),
                         "abstract": row.get("abstract"),
-                        "doi": row.get("doi") or None,
+                        "doi": row.get("doi"),
                         "publication_date": row.get("publication_date"),
                         "retrieved_at": retrieved,
                         "access": "metadata_only",
                     }
                     result = curate([raw], "empirical")
-                    if (
-                        result["quality"]["rejected_rows"]
-                        or not raw["publication_date"]
-                    ):
+                    normalized_date = (
+                        result["documents"][0]["publication_date"]
+                        if result["documents"]
+                        else None
+                    )
+                    if result["quality"]["rejected_rows"] or not normalized_date:
                         codes = sorted({r["code"] for r in result["rejections"]})
-                        if not raw["publication_date"]:
+                        if not normalized_date and not codes:
                             codes.append("missing_publication_date")
                         db.execute(
                             "INSERT INTO rejections VALUES(?,?)",
@@ -216,8 +221,10 @@ def ingest(
                         continue
                     doc = result["documents"][0]
                     # Keep source topics separate from learned NMF topics.
-                    topics = row.get("topics") or []
-                    affiliations = row.get("affiliations") or []
+                    topics = [] if row.get("topics") is None else row["topics"]
+                    affiliations = (
+                        [] if row.get("affiliations") is None else row["affiliations"]
+                    )
                     if not isinstance(topics, list) or not all(
                         isinstance(t, str) for t in topics
                     ):
@@ -229,15 +236,15 @@ def ingest(
                             "catalog_schema", "Expected affiliation names"
                         )
                     doc["keywords"] = sorted({t.strip() for t in topics if t.strip()})
-                    doc["source_corpus_flag"] = str(row.get("corpus") or "unavailable")
+                    doc["source_corpus_flag"] = row.get("corpus")
                     doc["source_topics"] = row.get("topics", [])
                     doc["source_affiliations"] = row.get("affiliations", [])
                     db.execute(
                         "INSERT INTO articles VALUES(?,?,?,?,?)",
                         (
                             identifier,
-                            raw["publication_date"],
-                            int(raw["publication_date"][:4]),
+                            normalized_date,
+                            int(normalized_date[:4]),
                             canonical_json(doc),
                             encoded,
                         ),
@@ -267,7 +274,7 @@ def ingest(
                 previous
                 and previous["lineage"].get("source_version") == source
                 and previous["lineage"].get("curation_policy")
-                == "catalog-quarantine-v1"
+                == "catalog-quarantine-v2"
             ):
                 archive.verify(previous["release_id"])
                 return {
@@ -286,7 +293,8 @@ def ingest(
                 "received": received,
                 "accepted": accepted,
                 "rejected": rejected,
-                "curation_policy": "catalog-quarantine-v1",
+                "curation_policy": "catalog-quarantine-v2",
+                "catalog_profile": profile.summary(),
                 "duplicates": duplicates,
                 "pages": len(seen_pages),
                 "purpose": "platform intake pending analytical publication",

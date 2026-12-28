@@ -648,6 +648,11 @@ import httpx
 from app.catalog import validate_url,fetch_page,next_page_number
 from app.domain.corpus import curate
 from app.domain.common import AnalyticsError
+try:
+    from app.domain.catalog_profile import CatalogProfiler
+    profiler=CatalogProfiler()
+except ImportError:
+    profiler=None
 counts=Counter(); years=Counter(); seen=set(); identifiers=set(); expected=None; page=1
 allowed={"invalid_doi","invalid_date","missing_field","invalid_field",
          "invalid_retrieval_time","invalid_record"}
@@ -670,6 +675,7 @@ try:
             expected=total
             for row in rows:
                 counts["received"]+=1
+                if profiler is not None: profiler.observe(row)
                 if not isinstance(row,dict): counts["invalid_row"]+=1; continue
                 sid=row.get("scopus_id")
                 if not isinstance(sid,str) or not sid.strip():
@@ -688,7 +694,7 @@ try:
                 if not raw["publication_date"]: counts["missing_date"]+=1
                 if not row.get("abstract"): counts["missing_abstract"]+=1
                 for key in ("topics","affiliations"):
-                    value=row.get(key) or []
+                    value=[] if row.get(key) is None else row[key]
                     if (not isinstance(value,list)
                             or not all(isinstance(x,str) for x in value)):
                         counts["invalid_"+key]+=1
@@ -709,6 +715,8 @@ result.update(expected_total=expected,unique_identifiers=len(identifiers),pages=
               counts=dict(counts),curated_year_counts=dict(years))
 result["count_matches"]=(result["status"]=="completed"
                          and expected==counts["received"]==len(identifiers))
+result["profile"]=(profiler.summary() if profiler is not None
+                   else {"status":"worker_refresh_required_for_extended_profile"})
 print(json.dumps(result))
 """
 
