@@ -10,6 +10,47 @@ from app.domain.common import AnalyticsError
 URL = "http://search-service:8001/api-se/v1/articles/"
 
 
+def test_normalized_dates_and_false_metadata_preserve_originals(tmp_path):
+    import json
+
+    row = article("one")
+    row.update(
+        publication_date=" 2020-01-01 ", corpus=False, topics=None, affiliations=None
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200, json={"total": 1, "articles": [row], "next_page": None}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = ingest(URL, tmp_path / "lake", "Approval", client=client)
+    archive = LayerStore(tmp_path / "lake/catalog-intake")
+    release = archive.release(result["release_id"])
+    silver = list(archive.read_table(release, "silver_articles"))[0]
+    assert silver["publication_date"] == "2020-01-01" and silver["year"] == 2020
+    assert json.loads(silver["document"])["source_corpus_flag"] is False
+    assert json.loads(silver["original"]) == row
+    assert release["lineage"]["catalog_profile"]["corpus_flag_values"] == {"false": 1}
+
+
+@pytest.mark.parametrize("value", [False, 0, ""])
+def test_false_like_structural_fields_are_not_silently_treated_as_empty(
+    tmp_path, value
+):
+    row = article("one")
+    row["topics"] = value
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(
+                200, json={"total": 1, "articles": [row], "next_page": None}
+            )
+        )
+    ) as client:
+        with pytest.raises(AnalyticsError, match="topic names"):
+            ingest(URL, tmp_path / "lake", "Approval", client=client)
+
+
 def article(identifier):
     return {
         "scopus_id": identifier,

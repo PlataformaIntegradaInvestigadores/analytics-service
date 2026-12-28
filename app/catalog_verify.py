@@ -49,6 +49,7 @@ def verify(root):
         "source_articles": release["tables"]["silver_articles"]["rows"],
         "catalog_received": received,
         "catalog_rejected": rejected,
+        "catalog_profile": release["lineage"].get("catalog_profile", {}),
         "prepared_documents": graph["denominator"],
         "topics": len(graph["nodes"]),
         "scope": "offline publication and API contracts; staging login not checked",

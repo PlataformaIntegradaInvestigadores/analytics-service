@@ -150,6 +150,7 @@ def publish(
         "source": "centinela-platform-api",
         "catalog_received": source["lineage"]["received"],
         "catalog_rejected": source["lineage"].get("rejected", 0),
+        "catalog_profile": source["lineage"].get("catalog_profile", {}),
         "descriptor_origin": "author_keywords_from_search_topics",
         "human_evaluation": "pending",
     }
