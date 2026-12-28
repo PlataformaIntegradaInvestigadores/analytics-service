@@ -27,3 +27,11 @@ Si el catálogo no cambia, la auditoría permite esperar 27.754 recibidos, 1 rec
 5. Confirmar sesión normal, API/gateway y frontend antes de recoger sesiones humanas. Conservar identificadores de versión, resultados agregados y evidencia de la ejecución.
 
 Las pruebas HTTP/Delta/modelado locales verifican estas rutas de ingeniería con fixtures técnicos. No equivalen a la primera carga institucional ni a resultados de participantes. El FAA no se modifica.
+
+## Recuperación mediante consulta de existencia
+
+El #30 se integró en `cb546da` y su CI/despliegue `52108573098` finalizó correctamente. Las operaciones `report` (`52108958597`) y `refresh-worker` (`52109173826`) encontraron una respuesta de inspección que no fue clasificada como contenedor ausente. La comparación de mensajes de error no cubre ese comportamiento; la causa exacta del texto no se publica ni se atribuye a una versión/idioma sin evidencia.
+
+La recuperación consulta ahora Docker con el nombre exacto generado para la ejecución y la etiqueta Compose `catalog-job`. Una consulta correcta sin coincidencias confirma ausencia; un job encontrado o un fallo de consulta conserva el error y evita continuar. No se borra ni altera el estado histórico. Una referencia heredada no válida no se pasa a Docker como argumento: se comprueba el nombre delimitado y, si existe un job, se bloquea la operación para evitar ignorarlo.
+
+La comprobación se comparte entre status, detección de jobs activos y parada controlada. Las pruebas verifican la recuperación de un reintento con referencia antigua y conservan código de salida desconocido como null. El nuevo código todavía requiere revisión y despliegue; no demuestra que el worker haya sido reconstruido ni que se haya completado la nueva carga.
