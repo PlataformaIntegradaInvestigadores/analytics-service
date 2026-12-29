@@ -11,6 +11,7 @@ from test_linguistic_publication import write_corpus
 
 from app.catalog import ingest
 from app.catalog_publication import prepare, publish
+from app.catalog_results import summarize
 from app.core.config import Settings
 from app.data.layers import LayerStore
 from app.domain.common import AnalyticsError
@@ -143,6 +144,26 @@ def test_catalogue_to_queryable_analytical_publication(
     archive = LayerStore(target)
     release = archive.release()
     assert release["lineage"]["catalog_release_id"] == loaded["release_id"]
+    aggregate = summarize(target, result["release_id"])
+    assert aggregate["catalog_received"] == len(wire_records)
+    assert len(aggregate["topics"]) == protocol["topic_candidates"][0]
+    assert len(aggregate["prediction"]["local_projection_attributions"]) == len(
+        aggregate["topics"]
+    )
+    assert (
+        aggregate["prediction"]["attribution_scale"] == "log1p_snapshot_article_count"
+    )
+    assert (
+        sum(t["prepared_documents"] for t in aggregate["topics"])
+        + aggregate["unassigned_documents"]
+        == aggregate["prepared_documents"]
+    )
+    for topic in aggregate["topics"]:
+        for term in topic["frequent_terms"]:
+            assert 0 <= term["article_count"] <= term["denominator"]
+            assert 0 <= term["document_presence_percent"] <= 100
+    for private in ("approval_reference", "representative_article_ids", "article_id"):
+        assert private not in json.dumps(aggregate)
     with TestClient(
         create_app(Settings(lake_directory=target, corpus_read_backend="delta"))
     ) as client:

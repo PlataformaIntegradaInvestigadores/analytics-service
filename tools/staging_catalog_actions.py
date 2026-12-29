@@ -799,6 +799,67 @@ def verify(run_id):
     return report
 
 
+def study_results(run_id):
+    """Read aggregate results with reviewed code and the original worker image."""
+    identifier(run_id)
+    current = status(run_id)
+    if (
+        current["running"]
+        or current["exit_code"] != 0
+        or not current["completion_present"]
+    ):
+        raise ValueError("Results require a completed successful run")
+    data = load_state(run_id)
+    if data.get("activation_status") != "active":
+        raise ValueError("Results require an activated publication")
+    directory = "/data/runs/" + run_id + "/publication"
+    environment = contained(REPO, ".env").read_text()
+    configured = re.findall(r"^ANALYTICS_LAKE_DIRECTORY=(.*)$", environment, re.M)
+    if configured != [directory]:
+        raise ValueError("Requested run differs from the active configuration")
+    verification = json.loads(
+        contained(DATA, "runs/" + run_id + "/verification.json").read_text()
+    )
+    release_id = verification.get("release_id", "")
+    if verification.get("status") != "passed" or not re.fullmatch(
+        r"[a-f0-9]{64}", release_id
+    ):
+        raise ValueError("Results require a matching verification receipt")
+    image = data["image_id"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Invalid registered worker image")
+    code = contained(REPO, "app/catalog_results.py")
+    output = run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--read-only",
+            "--network",
+            "none",
+            "--tmpfs",
+            "/tmp",
+            "--entrypoint",
+            "python",
+            "-v",
+            str(DATA) + ":/data:ro",
+            "-v",
+            str(code) + ":/app/app/catalog_results.py:ro",
+            image,
+            "-m",
+            "app.catalog_results",
+            "--lake",
+            directory,
+            "--expected-release",
+            release_id,
+        ]
+    )
+    result = json.loads(output)
+    if result.get("release_id") != release_id:
+        raise ValueError("Results differ from the verified release")
+    return result
+
+
 def update_environment(text, directory):
     values = {
         "ANALYTICS_CORPUS_READ_BACKEND": "delta",
@@ -908,6 +969,7 @@ def main():
             "catalog-audit": lambda _: catalog_probe(audit=True),
             "list-runs": lambda _: inventory(),
             "report": report,
+            "study-results": study_results,
             "stop": stop,
             "retry": lambda rid: retry(
                 rid, os.environ.get("CATALOG_PREVIOUS_RUN_ID", "")
@@ -917,7 +979,7 @@ def main():
             "activate": activate,
             "rollback": rollback,
         }[action](run_id)
-    print(json.dumps(result))
+    print(json.dumps(result, indent=2 if action == "study-results" else None))
 
 
 if __name__ == "__main__":
