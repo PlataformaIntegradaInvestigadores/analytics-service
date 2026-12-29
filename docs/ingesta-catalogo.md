@@ -83,6 +83,9 @@ globales. Se conserva `release_id`, `study_run_id` y `results_sha256` para que l
 redacción cite la misma publicación. La presencia documental de un término y su
 peso NMF son cantidades distintas; seleccionar un único candidato no demuestra
 que el número de temas sea óptimo.
+Cada tema indica si dispone de proyección: un componente sin documentos
+asignados puede permanecer en el mapa sin tener una serie ni un pronóstico.
+El informe registra esos casos, sin inventar observaciones o predicciones.
 
 El operador usa la imagen del trabajo original y monta únicamente el módulo
 revisado de consulta desde el repositorio, además de los datos en lectura. El

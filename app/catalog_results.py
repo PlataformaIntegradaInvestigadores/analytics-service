@@ -56,7 +56,11 @@ def summarize(root, expected_release):
             1,
         )
     ]
+    projected_topics = {
+        record["topic_id"] for record in study["prediction"]["forecasts"]
+    }
     for topic in topics:
+        topic["forecast_available"] = topic["topic_id"] in projected_topics
         node = next(n for n in graph["nodes"] if n["topic_id"] == topic["topic_id"])
         selected = [d for d in documents if d["topic_id"] == topic["topic_id"]]
         weights, matches = topic_term_data(archive, release, graph, node, selected)
@@ -159,6 +163,10 @@ def summarize(root, expected_release):
             "method": prediction["method"],
             "features": prediction["features"],
             "selected_alpha": prediction["selected_alpha"],
+            "forecast_topic_count": len(projected_topics),
+            "topics_without_projection": [
+                topic["topic_id"] for topic in topics if not topic["forecast_available"]
+            ],
             "comparison": comparison,
             "evaluation_records": {
                 partition: [

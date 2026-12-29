@@ -147,9 +147,16 @@ def test_catalogue_to_queryable_analytical_publication(
     aggregate = summarize(target, result["release_id"])
     assert aggregate["catalog_received"] == len(wire_records)
     assert len(aggregate["topics"]) == protocol["topic_candidates"][0]
-    assert len(aggregate["prediction"]["local_projection_attributions"]) == len(
-        aggregate["topics"]
-    )
+    projected_topics = {p["topic_id"] for p in aggregate["prediction"]["projections"]}
+    assert projected_topics == set(aggregate["series"])
+    assert projected_topics <= {t["topic_id"] for t in aggregate["topics"]}
+    assert {
+        a["topic_id"] for a in aggregate["prediction"]["local_projection_attributions"]
+    } == projected_topics
+    assert aggregate["prediction"]["forecast_topic_count"] == len(projected_topics)
+    assert {
+        t["topic_id"] for t in aggregate["topics"] if not t["forecast_available"]
+    } == set(aggregate["prediction"]["topics_without_projection"])
     assert (
         aggregate["prediction"]["attribution_scale"] == "log1p_snapshot_article_count"
     )
