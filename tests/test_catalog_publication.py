@@ -11,6 +11,7 @@ from test_linguistic_publication import write_corpus
 
 from app.catalog import ingest
 from app.catalog_publication import prepare, publish
+from app.catalog_results import summarize
 from app.core.config import Settings
 from app.data.layers import LayerStore
 from app.domain.common import AnalyticsError
@@ -143,6 +144,33 @@ def test_catalogue_to_queryable_analytical_publication(
     archive = LayerStore(target)
     release = archive.release()
     assert release["lineage"]["catalog_release_id"] == loaded["release_id"]
+    aggregate = summarize(target, result["release_id"])
+    assert aggregate["catalog_received"] == len(wire_records)
+    assert len(aggregate["topics"]) == protocol["topic_candidates"][0]
+    projected_topics = {p["topic_id"] for p in aggregate["prediction"]["projections"]}
+    assert projected_topics == set(aggregate["series"])
+    assert projected_topics <= {t["topic_id"] for t in aggregate["topics"]}
+    assert {
+        a["topic_id"] for a in aggregate["prediction"]["local_projection_attributions"]
+    } == projected_topics
+    assert aggregate["prediction"]["forecast_topic_count"] == len(projected_topics)
+    assert {
+        t["topic_id"] for t in aggregate["topics"] if not t["forecast_available"]
+    } == set(aggregate["prediction"]["topics_without_projection"])
+    assert (
+        aggregate["prediction"]["attribution_scale"] == "log1p_snapshot_article_count"
+    )
+    assert (
+        sum(t["prepared_documents"] for t in aggregate["topics"])
+        + aggregate["unassigned_documents"]
+        == aggregate["prepared_documents"]
+    )
+    for topic in aggregate["topics"]:
+        for term in topic["frequent_terms"]:
+            assert 0 <= term["article_count"] <= term["denominator"]
+            assert 0 <= term["document_presence_percent"] <= 100
+    for private in ("approval_reference", "representative_article_ids", "article_id"):
+        assert private not in json.dumps(aggregate)
     with TestClient(
         create_app(Settings(lake_directory=target, corpus_read_backend="delta"))
     ) as client:

@@ -66,3 +66,37 @@ Si falla la nueva publicación en el servicio, restaurar el directorio anterior 
 ## Alcance de la evidencia
 
 Las pruebas automatizadas emplean fixtures de contrato, ejecutan el modelado real y no aportan resultados científicos de la plataforma. El código del catálogo fue contrastado con el repo. La conectividad, los datos actuales y el despliegue en staging solo se confirman dentro de la red institucional. No se realizaron sesiones con personas ni se certificó aceptación humana mediante estas pruebas.
+
+## Consulta de resultados institucionales para la tesis
+
+La operación manual `study-results` consulta una publicación ya completada,
+verificada y activada. En Actions se selecciona `catalog_action=study-results`
+y el identificador de la ejecución, por ejemplo `platform-load-identity-retry-02`.
+Los resultados salen como JSON agregado en el registro de la operación.
+
+Incluye los temas ordenados por volumen, sus nombres derivados de términos NMF,
+conteos, porcentajes y términos frecuentes con sus denominadores. También incluye
+la cobertura anual, el protocolo efectivo, las políticas de preparación,
+los candidatos temáticos realmente evaluados, la evaluación de Ridge y sus
+referencias (`last_value`, `mean3`, `drift3`), las proyecciones y las atribuciones
+globales. Se conserva `release_id`, `study_run_id` y `results_sha256` para que la
+redacción cite la misma publicación. La presencia documental de un término y su
+peso NMF son cantidades distintas; seleccionar un único candidato no demuestra
+que el número de temas sea óptimo.
+Cada tema indica si dispone de proyección: un componente sin documentos
+asignados puede permanecer en el mapa sin tener una serie ni un pronóstico.
+El informe registra esos casos, sin inventar observaciones o predicciones.
+
+El operador usa la imagen del trabajo original y monta únicamente el módulo
+revisado de consulta desde el repositorio, además de los datos en lectura. El
+contenedor tiene raíz de solo lectura, red deshabilitada y `/tmp` temporal.
+No necesita reconstruir el worker, repetir la carga, ajustar modelos ni activar
+otra publicación. Comprueba la configuración activa y el comprobante previo;
+vuelve a verificar la publicación y concilia las series antes de emitir datos.
+No devuelve títulos, resúmenes, DOI individuales, identificadores de artículos,
+documentos representativos, secretos ni archivos del corpus. No exporta el
+informe bruto ni sus campos de autorización o identidad.
+
+Los datos son resultados computacionales institucionales, sujetos a revisión
+metodológica. Esta consulta no acredita el acceso normal por gateway, evaluación
+con personas, cobertura poblacional completa ni precisión predictiva suficiente.
