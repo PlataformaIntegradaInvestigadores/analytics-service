@@ -46,7 +46,7 @@ def recent_count_forecasts(row):
     }
 
 
-def train_ridge(rows, alpha, reference=None):
+def train_ridge(rows, alpha, reference=None, *, standardize=False, include_mean=True):
     import numpy as np
     from sklearn.linear_model import Ridge
 
@@ -65,7 +65,15 @@ def train_ridge(rows, alpha, reference=None):
     y = np.log1p([r["observed"] for r in rows])
     if x.shape[1:] != (4,) or not np.isfinite(x).all() or not np.isfinite(y).all():
         raise AnalyticsError("invalid_regression", "Finite ordered features required")
-    model = Ridge(alpha=alpha, solver="svd").fit(x, y)
+    selected = x if include_mean else x[:, :3]
+    mean = selected.mean(axis=0) if standardize else np.zeros(selected.shape[1])
+    scale = selected.std(axis=0) if standardize else np.ones(selected.shape[1])
+    scale = np.where(scale == 0, 1.0, scale)
+    model = Ridge(alpha=alpha, solver="svd").fit((selected - mean) / scale, y)
+    coefficients = model.coef_ / scale
+    intercept = float(model.intercept_ - coefficients @ mean)
+    if not include_mean:
+        coefficients = np.append(coefficients, 0.0)
     background = x.mean(axis=0).tolist() if reference is None else list(reference)
     if len(background) != 4 or not all(math.isfinite(v) for v in background):
         raise AnalyticsError(
@@ -75,14 +83,25 @@ def train_ridge(rows, alpha, reference=None):
         "format": "annual-ridge-log1p-v1",
         "alpha": float(alpha),
         "features": FEATURES,
-        "coefficients": model.coef_.tolist(),
-        "intercept": float(model.intercept_),
+        "coefficients": coefficients.tolist(),
+        "intercept": intercept,
         "background": background,
         "training_sha256": fingerprint(rows),
         "training_rows": len(rows),
         "trained_through": max(r["year"] for r in rows),
         "output_scale": "log1p_snapshot_article_count",
     }
+    if standardize or not include_mean:
+        content["preprocessing"] = {
+            "standardize": standardize,
+            "include_mean": include_mean,
+            "mean": mean.tolist(),
+            "scale": scale.tolist(),
+            "scope": (
+                "fitted only on prior-year training rows; "
+                "coefficients folded to original log inputs"
+            ),
+        }
     return {"model_id": fingerprint(content), **content}
 
 

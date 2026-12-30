@@ -1,0 +1,39 @@
+{
+  "start_year": 2019,
+  "topic_fit_end": 2022,
+  "validation_end": 2023,
+  "test_end": 2024,
+  "min_topic_fit_years": 4,
+  "topic_candidates": [
+    12,
+    16,
+    20
+  ],
+  "topic_seeds": [
+    42,
+    101,
+    137
+  ],
+  "ridge_alphas": [
+    0.1,
+    1.0,
+    10.0,
+    100.0
+  ],
+  "ridge_variants": [
+    "unscaled_all",
+    "scaled_all",
+    "unscaled_lags",
+    "scaled_lags"
+  ],
+  "institutional_quality": true,
+  "previously_observed_years": [
+    2023,
+    2024
+  ],
+  "max_features": 5000,
+  "min_df": 3,
+  "seed": 42,
+  "approval_reference": "Same authorized institutional catalogue; candidate remains unpromoted until scientific review.",
+  "rationale": "Bounded exploratory revision after observing 2023 and 2024. Preserve source, years and the current publication; assess lexical rules, support, coherence, diversity and seed stability. Select topic resolution using development 2023 only; tune Ridge variants on that same already observed development period. Keep 2024 as previously observed retrospective diagnostic, never a new intact final test. No promise of superior Ridge errors or causal effects. Scientific acceptance and normal login remain separate."
+}

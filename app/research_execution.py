@@ -95,6 +95,14 @@ def prepare(corpus, protocol, destination):
             "earliest date/ID exact normalized text; not DOI-based publication merging"
         ),
     }
+    if origin.get("lexical_policy"):
+        content["upstream_lexical_policy"] = origin["lexical_policy"]
+        content["text"] = (
+            "Upstream lexical normalization: "
+            + origin["lexical_policy"]
+            + "; final NFKC title + abstract, min 5 Unicode tokens; "
+            "no additional lemmatization at this stage"
+        )
     workset_id = fingerprint(content)
     with closing(sqlite3.connect(destination)) as db, db:
         db.execute(
@@ -129,6 +137,14 @@ def prepare(corpus, protocol, destination):
             "source_year_counts": source_years,
             "text_policy": content["text"],
             "duplicate_policy": content["duplicates"],
+            **(
+                {
+                    "upstream_lexical_policy": origin["lexical_policy"],
+                    "lexical_audit": origin.get("lexical_audit", {}),
+                }
+                if origin.get("lexical_policy")
+                else {}
+            ),
         },
     )
 
@@ -222,12 +238,18 @@ def topic_series(documents, assignments, protocol):
     }
 
 
-def _evaluate(rows, start, end, alpha, reference):
+def _evaluate(rows, start, end, alpha, reference, variant="unscaled_all"):
     records = []
     models = []
     for year in range(start, end + 1):
         training = [r for r in rows if r["year"] < year and r["observed"] is not None]
-        model = train_ridge(training, alpha, reference)
+        model = train_ridge(
+            training,
+            alpha,
+            reference,
+            standardize=variant.startswith("scaled_"),
+            include_mean=variant.endswith("all"),
+        )
         models.append(model)
         for r in rows:
             if r["year"] == year:
@@ -258,21 +280,47 @@ def forecast_study(series, protocol):
         sum(r["features"][j] for r in initial) / len(initial) for j in range(4)
     ]
     candidates = []
-    for alpha in protocol.ridge_alphas:
-        validation, _ = _evaluate(
-            rows, protocol.topic_fit_end + 1, protocol.validation_end, alpha, reference
-        )
-        candidates.append({"alpha": alpha, **_summary(validation)})
+    for variant in protocol.ridge_variants:
+        for alpha in protocol.ridge_alphas:
+            validation, _ = _evaluate(
+                rows,
+                protocol.topic_fit_end + 1,
+                protocol.validation_end,
+                alpha,
+                reference,
+                variant,
+            )
+            candidates.append(
+                {
+                    "alpha": alpha,
+                    **(
+                        {"variant": variant}
+                        if protocol.ridge_variants != ["unscaled_all"]
+                        else {}
+                    ),
+                    **_summary(validation),
+                }
+            )
     chosen = min(candidates, key=lambda c: (c["ridge"]["mae"], c["alpha"]))
     alpha = chosen["alpha"]
+    variant = chosen.get("variant", "unscaled_all")
     validation, validation_models = _evaluate(
-        rows, protocol.topic_fit_end + 1, protocol.validation_end, alpha, reference
+        rows,
+        protocol.topic_fit_end + 1,
+        protocol.validation_end,
+        alpha,
+        reference,
+        variant,
     )
     test, test_models = _evaluate(
-        rows, protocol.validation_end + 1, protocol.test_end, alpha, reference
+        rows, protocol.validation_end + 1, protocol.test_end, alpha, reference, variant
     )
     train = [r for r in rows if r["observed"] is not None]
-    final_model = train_ridge(train, alpha, reference)
+    options = {
+        "standardize": variant.startswith("scaled_"),
+        "include_mean": variant.endswith("all"),
+    }
+    final_model = train_ridge(train, alpha, reference, **options)
     forecasts = [
         {"topic_id": r["topic_id"], **explain_prediction(final_model, r)}
         for r in rows
@@ -282,7 +330,7 @@ def forecast_study(series, protocol):
     drift = []
     for year in range(protocol.validation_end + 1, protocol.test_end + 1):
         previous = train_ridge(
-            [r for r in rows if r["year"] < year - 1], alpha, reference
+            [r for r in rows if r["year"] < year - 1], alpha, reference, **options
         )
         current = next(m for m in test_models if m["trained_through"] == year - 1)
         for r in rows:
@@ -304,11 +352,20 @@ def forecast_study(series, protocol):
         "method": "pooled_ridge_log1p",
         "features": FEATURES,
         "selection": (
-            "lowest expanding validation MAE among prespecified ridge alphas; "
+            "lowest expanding validation MAE among prespecified ridge variants "
+            "and alphas; "
             "last-value reference reported separately"
         ),
         "validation_candidates": candidates,
         "selected_alpha": alpha,
+        **(
+            {
+                "selected_variant": variant,
+                "already_observed_years": protocol.previously_observed_years,
+            }
+            if protocol.institutional_quality
+            else {}
+        ),
         "validation": _summary(validation),
         "test": _summary(test),
         "test_records": test,
@@ -316,7 +373,11 @@ def forecast_study(series, protocol):
         "forecasts": forecasts,
         "global_explanation": {
             "scope": "global",
-            "sample": "held-out rolling test predictions",
+            "sample": (
+                "previously observed retrospective diagnostic predictions"
+                if protocol.institutional_quality
+                else "held-out rolling test predictions"
+            ),
             "output_scale": "log1p_snapshot_article_count",
             "features": global_importance,
         },
@@ -417,6 +478,13 @@ def run_study(corpus, output, protocol):
         "strip_accents": "unicode",
         "token_pattern": r"(?u)\b[^\W\d_][^\W\d_]+\b",
     }
+    if protocol.institutional_quality:
+        from app.domain.institutional_quality import STOPWORDS, TOKEN_PATTERN
+
+        options.update(
+            token_pattern=TOKEN_PATTERN,
+            stop_words=sorted(set(stopwords) | set(STOPWORDS)),
+        )
     candidates = []
     store = ModelStore(output / "models.sqlite")
     for topics in protocol.topic_candidates:
@@ -436,6 +504,53 @@ def run_study(corpus, output, protocol):
         )
         store.save(model)
         quality = topic_quality(model, fit)
+        extra = {}
+        if protocol.institutional_quality:
+            from app.topic_review import stability
+
+            validation_docs = [
+                d
+                for d in documents
+                if protocol.topic_fit_end < d["year"] <= protocol.validation_end
+            ]
+            validation_quality = topic_quality(model, validation_docs)
+            validation_assignments = infer_nmf(model, validation_docs)
+            sizes = Counter(a["topic_id"] for a in validation_assignments)
+            alternatives = [
+                fit_nmf(
+                    documents,
+                    [d["document_id"] for d in fit],
+                    workset_id=prepared["workset_id"],
+                    topics=topics,
+                    seed=s,
+                    max_features=protocol.max_features,
+                    max_iter=500,
+                    purpose="research",
+                    research_protocol=research_protocol,
+                    vectorizer_options=options,
+                    software=software,
+                    initializer="random",
+                )
+                for s in protocol.topic_seeds
+                if s != protocol.seed
+            ]
+            for alternative in alternatives:
+                store.save(alternative)
+            extra = {
+                "validation_npmi": validation_quality["mean_npmi"],
+                "validation_diversity": validation_quality["term_diversity"],
+                "validation_documents": len(validation_docs),
+                "validation_coverage": (
+                    sum(a["topic_id"] is not None for a in validation_assignments)
+                    / len(validation_docs)
+                ),
+                "validation_topic_sizes": [sizes[f"topic-{i}"] for i in range(topics)],
+                "stability": stability(model, alternatives),
+                "selection_scope": (
+                    "previously observed development years; "
+                    "not independent confirmation"
+                ),
+            }
         candidates.append(
             {
                 "topics": topics,
@@ -444,10 +559,23 @@ def run_study(corpus, output, protocol):
                 "term_diversity": quality["term_diversity"],
                 "iterations": model["iterations"],
                 "warnings": model["warnings"],
+                **extra,
             }
         )
     selected = max(
-        candidates, key=lambda c: (c["mean_npmi"], c["term_diversity"], -c["topics"])
+        candidates,
+        key=(
+            (
+                lambda c: (
+                    min(c["validation_topic_sizes"]) > 0,
+                    c["validation_npmi"],
+                    c["validation_diversity"],
+                    -c["topics"],
+                )
+            )
+            if protocol.institutional_quality
+            else (lambda c: (c["mean_npmi"], c["term_diversity"], -c["topics"]))
+        ),
     )
     model = store.load(selected["model_id"])
     progress("infer_frozen_topics_real_texts")
@@ -467,6 +595,39 @@ def run_study(corpus, output, protocol):
     series, representatives = topic_series(documents, assignments, protocol)
     progress("annual_forecasting_and_exact_attributions")
     forecast, regressors = forecast_study(series, protocol)
+    forecast_review = {}
+    if protocol.institutional_quality:
+        from app.domain.forecast_evidence import forecast_comparison
+        from app.domain.forecast_review import error_breakdown
+        from app.domain.institutional_quality import vocabulary_audit
+
+        comparison = forecast_comparison(series, protocol.model_dump(), forecast)
+        validation_scores = {
+            **comparison["validation"]["overall"],
+            **comparison["validation"]["alternative_metrics"],
+        }
+        validation_scores = {
+            k: v for k, v in validation_scores.items() if isinstance(v, dict)
+        }
+        recommended = min(
+            validation_scores, key=lambda k: (validation_scores[k]["mae"], k)
+        )
+        forecast_review = {
+            "vocabulary_audit": vocabulary_audit(model),
+            "selection_years": list(
+                range(protocol.topic_fit_end + 1, protocol.validation_end + 1)
+            ),
+            "previously_observed_years": protocol.previously_observed_years,
+            "recommended_by_development": recommended,
+            "primary_displayed_model": "ridge",
+            "promotion_status": "candidate_only_scientific_review_required",
+            "validation_scores": validation_scores,
+            "diagnostic_errors": error_breakdown(forecast["test_records"]),
+            "scope": (
+                "No claim of a new intact final test; selection does not "
+                "use diagnostic errors. Small, coverage-uncertain annual sample."
+            ),
+        }
     quality = topic_quality(model, fit)
     heldout_quality = topic_quality(
         model, [d for d in documents if d["year"] > protocol.validation_end]
@@ -499,8 +660,13 @@ def run_study(corpus, output, protocol):
         "topic_model_id": model["model_id"],
         "topic_candidates": candidates,
         "topic_selection": (
-            "maximum training document-cooccurrence NPMI; diversity then "
-            "smaller k break ties; test not used"
+            "validation NPMI and diversity with nonempty support preferred; "
+            "already observed exploratory selection"
+            if protocol.institutional_quality
+            else (
+                "maximum training document-cooccurrence NPMI; diversity then "
+                "smaller k break ties; test not used"
+            )
         ),
         "topic_quality_train": {k: v for k, v in quality.items() if k != "topics"},
         "topic_quality_test": {
@@ -512,7 +678,25 @@ def run_study(corpus, output, protocol):
         ],
         "series": series,
         "prediction": forecast,
+        **(
+            {"quality_review": forecast_review}
+            if protocol.institutional_quality
+            else {}
+        ),
         "limitations": [
+            *(
+                [
+                    "Publicación candidata: requiere revisión científica antes "
+                    "de activarse. Ridge se conserva aunque una referencia "
+                    "simple obtenga menor error.",
+                    "Los años de evaluación ya fueron observados: 2024 es un "
+                    "diagnóstico retrospectivo, no una nueva prueba intacta.",
+                    "La cobertura de 2019 y 2021 es incierta; los cambios "
+                    "observados no demuestran tendencias de toda la producción.",
+                ]
+                if protocol.institutional_quality
+                else []
+            ),
             "Text modeling uses titles and abstracts.",
             (
                 "Corpus flag and author/affiliation count semantics not assumed or "
@@ -535,8 +719,21 @@ def run_study(corpus, output, protocol):
                 "prespecified sklearn English + listed Spanish function words and "
                 "publication boilerplate; not language detection"
             ),
-            "stopwords_sha256": fingerprint(stopwords),
-            "stemming_or_lemmatization": False,
+            "stopwords_sha256": fingerprint(options["stop_words"]),
+            "token_pattern": options["token_pattern"],
+            "stemming_or_lemmatization": bool(origin.get("lexical_policy")),
+            "final_vectorizer_applies_lemmatization": False,
+            **(
+                {
+                    "upstream_lexical_policy": origin["lexical_policy"],
+                    "scope": (
+                        "Includes declared upstream conservative lexical rules; "
+                        "the final vectorizer adds no lemmatization"
+                    ),
+                }
+                if origin.get("lexical_policy")
+                else {}
+            ),
         },
     }
     report["report_sha256"] = fingerprint(report)

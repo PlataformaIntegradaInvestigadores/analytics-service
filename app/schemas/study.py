@@ -23,11 +23,43 @@ class StudyProtocol(Contract):
     max_features: int = Field(default=5000, ge=100, le=10000, strict=True)
     min_df: int = Field(default=3, ge=1, le=100, strict=True)
     seed: int = Field(default=42, ge=0, le=2**32 - 1, strict=True)
+    institutional_quality: bool = False
+    ridge_variants: list[str] = Field(
+        default_factory=lambda: ["unscaled_all"], min_length=1, max_length=4
+    )
+    topic_seeds: list[int] = Field(
+        default_factory=lambda: [42], min_length=1, max_length=3
+    )
+    previously_observed_years: list[int] = Field(default_factory=list, max_length=101)
     approval_reference: str = Field(min_length=5, max_length=2000)
     rationale: str = Field(min_length=20, max_length=4000)
 
     @model_validator(mode="after")
     def chronological(self):
+        if (
+            len(set(self.ridge_variants)) != len(self.ridge_variants)
+            or set(self.ridge_variants)
+            - {"unscaled_all", "scaled_all", "unscaled_lags", "scaled_lags"}
+            or len(set(self.topic_seeds)) != len(self.topic_seeds)
+            or any(type(s) is not int or not 0 <= s < 2**32 for s in self.topic_seeds)
+            or any(
+                type(y) is not int or not self.start_year <= y <= self.test_end
+                for y in self.previously_observed_years
+            )
+        ):
+            raise ValueError(
+                "Unique bounded quality variants, seeds and exposed years required"
+            )
+        if self.institutional_quality and not set(
+            range(self.topic_fit_end + 1, self.test_end + 1)
+        ) <= set(self.previously_observed_years):
+            raise ValueError(
+                "Quality revisions must declare all already observed evaluation years"
+            )
+        if self.institutional_quality and (
+            self.seed not in self.topic_seeds or len(self.topic_seeds) < 2
+        ):
+            raise ValueError("Quality revisions require the primary and repeat seeds")
         if not (
             self.start_year + self.min_topic_fit_years - 1
             <= self.topic_fit_end
@@ -54,4 +86,12 @@ class StudyProtocol(Contract):
         data = handler(self)
         if data.get("min_topic_fit_years") == 9:
             del data["min_topic_fit_years"]
+        for key, default in {
+            "institutional_quality": False,
+            "ridge_variants": ["unscaled_all"],
+            "topic_seeds": [42],
+            "previously_observed_years": [],
+        }.items():
+            if data.get(key) == default:
+                del data[key]
         return data

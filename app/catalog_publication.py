@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -14,13 +15,15 @@ from app.core.provenance import sha256_file
 from app.data.layers import LayerStore
 from app.data.models import ModelStore
 from app.domain.common import AnalyticsError, canonical_json, fingerprint
+from app.domain.institutional_quality import POLICY as QUALITY_POLICY
+from app.domain.institutional_quality import RULES_SHA256, normalize_record
 from app.domain.linguistic_quality import POLICY, normalize_model_text
 from app.layer import _objects, _verified_report
 from app.linguistic_release import _derived_tables
 from app.research_execution import run_study
 
 
-def prepare(intake, release_id, output):
+def prepare(intake, release_id, output, *, institutional_quality=False):
     """Export pinned input for model execution; preserve originals in Delta."""
     output = Path(output).resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
@@ -30,6 +33,8 @@ def prepare(intake, release_id, output):
     archive.verify(release_id)
     with output.open("xb"):
         pass
+    audit = Counter()
+    rules = Counter()
     try:
         with closing(sqlite3.connect(output)) as db, db:
             db.execute(
@@ -44,9 +49,19 @@ def prepare(intake, release_id, output):
                 doc["document_id"] = "source:" + fingerprint(
                     ["centinela-platform", row["article_id"]]
                 )
-                for field in ("title", "abstract"):
-                    if doc.get(field):
-                        doc[field], _ = normalize_model_text(doc[field])
+                if institutional_quality:
+                    fields, evidence = normalize_record(
+                        doc.get("title"), doc.get("abstract")
+                    )
+                    doc["title"], doc["abstract"] = fields
+                    audit["documents"] += 1
+                    audit["documents_changed"] += evidence["changed"]
+                    audit["language_hint:" + evidence["language_hint"]] += 1
+                    rules.update(evidence["rule_counts"])
+                else:
+                    for field in ("title", "abstract"):
+                        if doc.get(field):
+                            doc[field], _ = normalize_model_text(doc[field])
                 db.execute(
                     "INSERT INTO articles VALUES(?,?,?,?,?)",
                     (
@@ -63,7 +78,16 @@ def prepare(intake, release_id, output):
                 "use_scope": "research_authorized_as_declared",
                 "articles": release["tables"]["silver_articles"]["rows"],
                 "catalog_release_id": release_id,
-                "lexical_policy": POLICY,
+                "lexical_policy": QUALITY_POLICY if institutional_quality else POLICY,
+                "lexical_audit": (
+                    {
+                        "counts": dict(audit),
+                        "rules": dict(rules),
+                        "rules_sha256": RULES_SHA256,
+                    }
+                    if institutional_quality
+                    else {"scope": "legacy-v2 applied separately to title and abstract"}
+                ),
                 "document_identity_policy": "centinela-platform-scopus-v1",
             }
             db.execute("INSERT INTO manifest VALUES(?)", (canonical_json(manifest),))
@@ -144,7 +168,8 @@ def publish(
         "study_run_id": report["run_id"],
         "source_snapshot_sha256": sha256_file(corpus),
         "signed_plan_sha256": sha256_file(plan),
-        "lexical_policy": POLICY,
+        "lexical_policy": origin.get("lexical_policy", POLICY),
+        "lexical_audit": origin.get("lexical_audit", {}),
         "document_identity_policy": origin.get("document_identity_policy", "legacy"),
         "author_catalog_available": False,
         "source": "centinela-platform-api",
