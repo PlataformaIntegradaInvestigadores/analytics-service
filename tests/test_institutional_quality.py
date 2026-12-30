@@ -36,6 +36,12 @@ from app.schemas.study import StudyProtocol
         ("island islands genes models", "", ["island island genes models"], "unknown"),
         ("NASA AIDS Physics news", "", ["NASA AIDS Physics news"], "unknown"),
         (
+            "patients crystals tortoises tortugas cross-sections",
+            "",
+            ["patient crystal tortoise tortuga cross_section"],
+            "unknown",
+        ),
+        (
             "Machine–learning\u200bmethods",
             "COVID‑19",
             ["machine_learning methods", "covid_19"],

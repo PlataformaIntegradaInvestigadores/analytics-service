@@ -5,7 +5,15 @@ from html import unescape
 from unicodedata import normalize
 
 from app.domain.common import fingerprint
-from app.domain.linguistic_quality import BLOCK_MARKUP, LEMMAS, MARKUP, language_hint
+from app.domain.linguistic_quality import (
+    BLOCK_MARKUP,
+    BOILERPLATE,
+    LEMMAS,
+    MARKUP,
+    SHORT_FORMS,
+    language_hint,
+)
+from app.domain.linguistic_quality import PHRASES as V2_PHRASES
 
 POLICY = "centinela-institutional-lexical-v3"
 EN = {
@@ -56,8 +64,9 @@ ES = {
     "pacientes": "paciente",
     "modelos": "modelo",
 }
-SAFE = {"islands": "island", "trees": "tree", "jets": "jet", "islas": "isla"}
+SAFE = dict(SHORT_FORMS)
 PHRASES = {
+    **V2_PHRASES,
     r"gal[aá]pagos[\s‐‑–-]+islands?": "galapagos_islands",
     r"islas?[\s‐‑–-]+gal[aá]pagos": "galapagos_islands",
     r"canary[\s‐‑–-]+islands?": "canary_islands",
@@ -70,7 +79,7 @@ PHRASES = {
     r"covid[\s‐‑–-]+19": "covid_19",
 }
 TOKEN_PATTERN = r"(?u)\b[^\W\d_]\w+\b"
-STOPWORDS = ("based", "using", "paper", "study", "studies", "results", "proposed")
+STOPWORDS = tuple(sorted({*BOILERPLATE, "proposed"}))
 RULES_SHA256 = fingerprint([EN, ES, SAFE, PHRASES, STOPWORDS, TOKEN_PATTERN])
 
 
