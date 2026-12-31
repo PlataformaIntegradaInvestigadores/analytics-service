@@ -240,6 +240,42 @@ def summarize(root, expected_release):
             "Login and human evaluation are not checked by this report."
         ),
     }
+    if study.get("quality_review"):
+        review = study["quality_review"]
+        result["quality_review"] = {
+            k: review[k]
+            for k in (
+                "selection_years",
+                "previously_observed_years",
+                "recommended_by_development",
+                "primary_displayed_model",
+                "promotion_status",
+                "validation_scores",
+                "scope",
+                "vocabulary_audit",
+            )
+        }
+        result["preparation"]["lexical_audit"] = study["preparation"].get(
+            "lexical_audit", {}
+        )
+        result["prediction"]["selected_variant"] = prediction.get(
+            "selected_variant", "unscaled_all"
+        )
+        result["topic_candidate_diagnostics"] = [
+            {
+                k: c[k]
+                for k in (
+                    "topics",
+                    "validation_npmi",
+                    "validation_diversity",
+                    "validation_documents",
+                    "validation_coverage",
+                    "validation_topic_sizes",
+                    "stability",
+                )
+            }
+            for c in study["topic_candidates"]
+        ]
     return {**result, "results_sha256": fingerprint(result)}
 
 

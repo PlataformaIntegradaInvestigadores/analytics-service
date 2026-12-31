@@ -594,6 +594,175 @@ def retry(run_id, previous):
     return result
 
 
+def start_quality(run_id, baseline_id):
+    """Replay the pinned intake offline into a separate, unpromoted candidate."""
+    identifier(run_id)
+    identifier(baseline_id)
+    baseline = load_state(baseline_id)
+    if baseline.get("activation_status") != "active":
+        raise ValueError("Quality revision requires an activated baseline")
+    if "/data/runs/" + baseline_id + "/publication" not in re.findall(
+        r"^ANALYTICS_LAKE_DIRECTORY=(.*)$", contained(REPO, ".env").read_text(), re.M
+    ):
+        raise ValueError("Baseline differs from active configuration")
+    check = preflight()
+    if (
+        not all(
+            check.get(k)
+            for k in (
+                "plan_matches",
+                "protocol_matches",
+                "worker_write_access",
+                "worker_read_access",
+            )
+        )
+        or check["free_bytes"] < 2 * 1024**3
+    ):
+        raise ValueError(
+            "Quality candidate needs matching configuration and 2 GiB reserve"
+        )
+    revision = run(["git", "rev-parse", "HEAD"])[:12]
+    if check["image"] != "analytics-catalog-worker:" + revision:
+        raise ValueError("Run refresh-worker once for the reviewed quality revision")
+    folder = contained(DATA, "runs/" + run_id)
+    if folder.exists() or state_path(run_id).exists():
+        raise ValueError("Use a new candidate identifier; previous runs are preserved")
+    ensure_idle()
+    image = check["image_id"]
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Invalid quality worker image identity")
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "python",
+            "-v",
+            str(DATA) + ":/data",
+            image,
+            "-c",
+            "from pathlib import Path; Path('/data/runs/" + run_id + "').mkdir()",
+        ]
+    )
+    container = run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            "analytics-catalog-" + run_id,
+            "--label",
+            "com.docker.compose.service=catalog-job",
+            "--read-only",
+            "--network",
+            "none",
+            "--tmpfs",
+            "/tmp",
+            "--entrypoint",
+            "python",
+            "-v",
+            str(DATA) + ":/data:ro",
+            "-v",
+            str(folder) + ":/work",
+            "-v",
+            str(CONFIG) + ":/config:ro",
+            "-v",
+            str(contained(REPO, "configs/protocol.quality-2019-2024.json"))
+            + ":/quality-protocol.json:ro",
+            image,
+            "-m",
+            "app.catalog_candidate",
+            "--intake",
+            "/data/catalog/catalog-intake",
+            "--baseline",
+            "/data/runs/" + baseline_id + "/publication",
+            "--work",
+            "/work",
+            "--plan",
+            "/config/plan.pdf",
+            "--protocol",
+            "/quality-protocol.json",
+        ]
+    )
+    if not re.fullmatch(r"[a-f0-9]{64}", container):
+        raise ValueError("Unexpected candidate container identifier")
+    result = {
+        "run_id": run_id,
+        "container": container,
+        "image_id": image,
+        "purpose": "quality_candidate",
+        "baseline_run_id": baseline_id,
+        "status": "started",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    atomic(state_path(run_id), json.dumps(result).encode())
+    return result
+
+
+def accept_quality(run_id):
+    data = load_state(run_id)
+    if data.get("purpose") != "quality_candidate":
+        raise ValueError("Only quality candidates need scientific acceptance")
+    reference = os.environ.get("CATALOG_REVIEW_REFERENCE", "")
+    reviewer = os.environ.get("CATALOG_REVIEWER", "")
+    if not re.fullmatch(r"[a-zA-Z0-9:/_.#-]{5,300}", reference) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]{1,100}", reviewer
+    ):
+        raise ValueError(
+            "Provide the scientific review ticket and authenticated reviewer"
+        )
+    checked = verify(run_id)
+    review = {
+        "release_id": checked["release_id"],
+        "reviewer": reviewer,
+        "reference": reference,
+        "accepted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    atomic(
+        contained(DATA, "runs/" + run_id + "/scientific-review.json"),
+        json.dumps(review).encode(),
+    )
+    return {
+        "status": "scientific_review_recorded_not_activated",
+        "release_id": checked["release_id"],
+    }
+
+
+def candidate_comparison(run_id):
+    """Return the aggregate comparison bound to a verified candidate receipt."""
+    if load_state(run_id).get("purpose") != "quality_candidate":
+        raise ValueError("Comparison requires a registered quality candidate")
+    checked = verify(run_id)
+    receipt = json.loads(
+        contained(DATA, "runs/" + run_id + "/completion.json").read_text()
+    )
+    comparison = receipt["comparison"]
+    if comparison["candidate_release_id"] != checked["release_id"]:
+        raise ValueError("Comparison differs from verified candidate")
+    # Explicit allowlist: never return an arbitrary file or document records.
+    return {
+        key: comparison[key]
+        for key in (
+            "baseline_release_id",
+            "candidate_release_id",
+            "catalog_release_id",
+            "source_version_preserved",
+            "baseline_unchanged",
+            "cohort",
+            "topic_transitions",
+            "baseline_topic_count",
+            "candidate_topic_count",
+            "forecast_mae_cross_release_comparable",
+            "interpretation",
+            "observed_evaluation_years",
+            "scientific_review_required",
+        )
+    }
+
+
 def stop(run_id):
     data = load_state(run_id)
     if not re.fullmatch(r"[a-f0-9]{64}", data["container"]):
@@ -799,7 +968,7 @@ def verify(run_id):
     return report
 
 
-def study_results(run_id):
+def study_results(run_id, require_active=True):
     """Read aggregate results with reviewed code and the original worker image."""
     identifier(run_id)
     current = status(run_id)
@@ -810,13 +979,16 @@ def study_results(run_id):
     ):
         raise ValueError("Results require a completed successful run")
     data = load_state(run_id)
-    if data.get("activation_status") != "active":
+    if require_active and data.get("activation_status") != "active":
         raise ValueError("Results require an activated publication")
     directory = "/data/runs/" + run_id + "/publication"
-    environment = contained(REPO, ".env").read_text()
-    configured = re.findall(r"^ANALYTICS_LAKE_DIRECTORY=(.*)$", environment, re.M)
-    if configured != [directory]:
-        raise ValueError("Requested run differs from the active configuration")
+    if require_active:
+        environment = contained(REPO, ".env").read_text()
+        configured = re.findall(r"^ANALYTICS_LAKE_DIRECTORY=(.*)$", environment, re.M)
+        if configured != [directory]:
+            raise ValueError("Requested run differs from the active configuration")
+    elif data.get("purpose") != "quality_candidate":
+        raise ValueError("Preview requires a registered quality candidate")
     verification = json.loads(
         contained(DATA, "runs/" + run_id + "/verification.json").read_text()
     )
@@ -901,6 +1073,16 @@ def recreate():
 def activate(run_id):
     report = verify(run_id)
     data = load_state(run_id)
+    if data.get("purpose") == "quality_candidate":
+        review_path = contained(DATA, "runs/" + run_id + "/scientific-review.json")
+        if (
+            not review_path.is_file()
+            or json.loads(review_path.read_text()).get("release_id")
+            != report["release_id"]
+        ):
+            raise ValueError(
+                "Scientific acceptance of this candidate release is required"
+            )
     if data.get("activation_status") == "active":
         return {
             "status": "already_activated",
@@ -970,6 +1152,12 @@ def main():
             "list-runs": lambda _: inventory(),
             "report": report,
             "study-results": study_results,
+            "candidate-start": lambda rid: start_quality(
+                rid, os.environ.get("CATALOG_PREVIOUS_RUN_ID", "")
+            ),
+            "candidate-results": lambda rid: study_results(rid, require_active=False),
+            "candidate-comparison": candidate_comparison,
+            "candidate-accept": accept_quality,
             "stop": stop,
             "retry": lambda rid: retry(
                 rid, os.environ.get("CATALOG_PREVIOUS_RUN_ID", "")
@@ -979,7 +1167,17 @@ def main():
             "activate": activate,
             "rollback": rollback,
         }[action](run_id)
-    print(json.dumps(result, indent=2 if action == "study-results" else None))
+    print(
+        json.dumps(
+            result,
+            indent=(
+                2
+                if action
+                in ("study-results", "candidate-results", "candidate-comparison")
+                else None
+            ),
+        )
+    )
 
 
 if __name__ == "__main__":

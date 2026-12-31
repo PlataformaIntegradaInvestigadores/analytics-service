@@ -11,13 +11,17 @@ on:
         description: Analytics catalogue operation (none runs normal CI)
         type: choice
         default: none
-        options: [none, preflight, install-config, prepare-worker, refresh-worker, catalog-probe, catalog-audit, list-runs, start, retry, status, report, study-results, stop, verify, activate, rollback]
+        options: [none, preflight, install-config, prepare-worker, refresh-worker, catalog-probe, catalog-audit, list-runs, start, retry, status, report, study-results, candidate-start, candidate-results, candidate-comparison, candidate-accept, stop, verify, activate, rollback]
       catalog_run_id:
         description: Unique lowercase catalogue run ID
         type: string
         default: platform-actions-first-load
       catalog_previous_run_id:
-        description: Failed source run for retry (leave empty for other operations)
+        description: Source for retry or active baseline for candidate-start
+        type: string
+        default: ''
+      catalog_review_reference:
+        description: Scientific acceptance ticket (only candidate-accept)
         type: string
         default: ''
 
@@ -221,6 +225,8 @@ jobs:
       CATALOG_ACTION: ${{ inputs.catalog_action }}
       CATALOG_RUN_ID: ${{ inputs.catalog_run_id }}
       CATALOG_PREVIOUS_RUN_ID: ${{ inputs.catalog_previous_run_id }}
+      CATALOG_REVIEW_REFERENCE: ${{ inputs.catalog_review_reference }}
+      CATALOG_REVIEWER: ${{ github.actor }}
       ANALYTICS_FAA_PART_COUNT: ${{ secrets.ANALYTICS_FAA_PART_COUNT }}
       ANALYTICS_FAA_PART_01: ${{ secrets.ANALYTICS_FAA_PART_01 }}
       ANALYTICS_FAA_PART_02: ${{ secrets.ANALYTICS_FAA_PART_02 }}

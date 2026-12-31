@@ -280,3 +280,13 @@ En Linux se puede obtener la ruta absoluta con `realpath "$LAKE"`. El servicio
 API funciona independientemente de Neo4j. En esta etapa se verifica el
 almacenamiento en local. La integraciÃ³n institucional del componente y las
 sesiones con participantes se coordinan cuando exista autorizaciÃ³n.
+## Incremento de calidad institucional
+
+El procedimiento para reconstruir una candidata independiente, revisar la
+normalización, comparar Ridge y conservar la publicación activa se describe en
+[Calidad institucional y pronóstico](docs/calidad-institucional-pronostico.md).
+Las operaciones manuales `candidate-start`, `candidate-results`,
+`candidate-comparison` y `candidate-accept` forman parte de la misma revisión de
+código. No requieren PRs adicionales por ejecución. La activación exige una
+decisión científica registrada; 2024 conserva su condición de diagnóstico ya
+observado.
